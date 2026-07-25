@@ -8,6 +8,7 @@ import {
   collectPtyProbeOutput,
   defaultProbeClock,
   type ProbeClock,
+  resolvePtyProbeCommand,
   rollResetYearForward,
   stripAnsi,
 } from "./ptyProbeSupport.ts";
@@ -144,14 +145,16 @@ export function probeGrokUsageLimits(
   clock: ProbeClock = defaultProbeClock,
 ): Effect.Effect<GrokUsageProbeResult> {
   return Effect.gen(function* () {
+    const environment = input.environment ?? process.env;
+    const command = yield* resolvePtyProbeCommand(input.binaryPath, [], environment);
     const child = yield* ptyAdapter
       .spawn({
-        shell: input.binaryPath,
-        args: [],
+        shell: command.shell,
+        args: command.args,
         cwd: input.cwd,
         cols: 120,
         rows: 40,
-        env: input.environment ?? process.env,
+        env: environment,
       })
       .pipe(Effect.orElseSucceed(() => null as PtyAdapter.PtyProcess | null));
 

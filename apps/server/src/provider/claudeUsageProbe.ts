@@ -8,13 +8,22 @@ import {
   collectPtyProbeOutput,
   defaultProbeClock,
   type ProbeClock,
+  resolvePtyProbeCommand,
   rollResetYearForward,
   stripAnsi,
 } from "./ptyProbeSupport.ts";
 
 export type { ProbeClock } from "./ptyProbeSupport.ts";
 
-const CLAUDE_USAGE_PROBE_TIMEOUT_MS = 4_000;
+/**
+ * `claude --print /usage` performs a real API round trip: measured at ~2.7s
+ * warm and ~8s cold on a subscription account. The previous 4s budget expired
+ * before the CLI answered on anything but a warm cache, so the probe reported
+ * "Could not read usage limits" for accounts that were working fine. Keep this
+ * above the cold-start cost while staying in the same range as the other
+ * provider probes.
+ */
+export const CLAUDE_USAGE_PROBE_TIMEOUT_MS = 15_000;
 
 export interface ClaudeUsageProbeResult {
   readonly usageLimits: ServerProviderUsageLimits;
@@ -364,14 +373,16 @@ export function probeClaudeUsageLimits(
   ];
 
   return Effect.gen(function* () {
+    const environment = input.environment ?? process.env;
+    const command = yield* resolvePtyProbeCommand(input.binaryPath, probeArgs, environment);
     const child = yield* ptyAdapter
       .spawn({
-        shell: input.binaryPath,
-        args: probeArgs,
+        shell: command.shell,
+        args: command.args,
         cwd: input.cwd,
         cols: 120,
         rows: 40,
-        env: input.environment ?? process.env,
+        env: environment,
       })
       .pipe(Effect.orElseSucceed(() => null as PtyAdapter.PtyProcess | null));
 

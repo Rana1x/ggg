@@ -1,7 +1,52 @@
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type * as PtyAdapter from "../terminal/PtyAdapter.ts";
+
+/** Extensions cmd.exe must interpret; they are not directly executable images. */
+const WINDOWS_INTERPRETED_EXTENSIONS = [".cmd", ".bat"];
+
+/**
+ * Resolves a provider binary into something a PTY can actually launch.
+ *
+ * On Windows these CLIs install as `name.cmd` shims sitting next to an
+ * extensionless shell script, and `PATH` lookup finds the latter. node-pty
+ * spawns the target file directly instead of going through a shell, so handing
+ * it the bare `claude` / `cursor` / `grok` path fails outright — which is why
+ * every PTY-backed provider reported "Failed to spawn ... for usage probe" on
+ * Windows while Codex (whose usage comes from an app-server RPC, not a PTY)
+ * worked fine. `.cmd` shims are only executable through the command
+ * interpreter, so route those via ComSpec.
+ *
+ * Deliberately does not reuse `resolveSpawnCommand`: that helper escapes the
+ * executable for `ChildProcess` with `shell: true`, where the command is a
+ * single string. node-pty instead takes an argv array and quotes each element
+ * itself, so a pre-escaped path arrives double-quoted and cmd.exe rejects it
+ * with "is not recognized as an internal or external command".
+ */
+export const resolvePtyProbeCommand = Effect.fn("resolvePtyProbeCommand")(function* (
+  binaryPath: string,
+  args: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv,
+) {
+  const platform = yield* HostProcessPlatform;
+  if (platform !== "win32") {
+    return { shell: binaryPath, args: [...args] };
+  }
+
+  const resolveExecutable = yield* SpawnExecutableResolution;
+  const resolved = resolveExecutable(binaryPath, platform, env) ?? binaryPath;
+  const lowerCased = resolved.toLowerCase();
+  if (!WINDOWS_INTERPRETED_EXTENSIONS.some((extension) => lowerCased.endsWith(extension))) {
+    return { shell: resolved, args: [...args] };
+  }
+
+  const comSpec = env.ComSpec ?? env.COMSPEC ?? "cmd.exe";
+  return { shell: comSpec, args: ["/c", resolved, ...args] };
+});
 
 /**
  * Matches common CSI / OSC ANSI escape sequences emitted by interactive CLI
@@ -61,6 +106,7 @@ export function collectPtyProbeOutput(input: {
   return new Promise((resolve) => {
     let rawOutput = "";
     let settled = false;
+    let exited = false;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
     let resendTimer: ReturnType<typeof setTimeout> | undefined;
@@ -108,7 +154,12 @@ export function collectPtyProbeOutput(input: {
       clearResendTimer();
       offData();
       offExit();
-      killPtyProcessQuietly(input.child);
+      // A probe whose binary is missing exits the instant it spawns, so this
+      // path runs constantly for uninstalled providers. Never kill a PTY that
+      // already exited — see `killPtyProcessQuietly`.
+      if (!exited) {
+        killPtyProcessQuietly(input.child);
+      }
       resolve(rawOutput);
     };
 
@@ -125,7 +176,10 @@ export function collectPtyProbeOutput(input: {
         settleTimer = input.clock.setTimeout(finish, decision.settleAfterMs);
       }
     });
-    offExit = input.child.onExit(finish);
+    offExit = input.child.onExit(() => {
+      exited = true;
+      finish();
+    });
     timeout = input.clock.setTimeout(finish, input.timeoutMs);
 
     try {

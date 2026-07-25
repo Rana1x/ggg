@@ -4,11 +4,20 @@ import * as Fiber from "effect/Fiber";
 
 import * as PtyAdapter from "../terminal/PtyAdapter.ts";
 
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+
 import {
   parseCursorUsageLimitsOutput,
   probeCursorUsageLimits,
   type ProbeClock,
 } from "./cursorUsageProbe.ts";
+
+/**
+ * Binary resolution is platform-dependent, so pin the platform rather than
+ * letting assertions depend on whichever OS the suite happens to run on.
+ */
+const probeCursorUsageLimitsOnLinux = (...args: Parameters<typeof probeCursorUsageLimits>) =>
+  probeCursorUsageLimits(...args).pipe(Effect.provideService(HostProcessPlatform, "linux"));
 
 class MockPtyChild implements PtyAdapter.PtyProcess {
   public readonly writes: string[] = [];
@@ -166,7 +175,7 @@ describe("cursorUsageProbe", () => {
         spawn: () => Effect.succeed(child),
       };
 
-      const result = yield* probeCursorUsageLimits(
+      const result = yield* probeCursorUsageLimitsOnLinux(
         { binaryPath: "cursor-agent", cwd: "/tmp", checkedAt: "2026-07-25T12:00:00.000Z" },
         ptyAdapter,
       );
@@ -189,7 +198,7 @@ describe("cursorUsageProbe", () => {
       };
 
       yield* Effect.forkChild(
-        probeCursorUsageLimits(
+        probeCursorUsageLimitsOnLinux(
           {
             binaryPath: "cursor-agent",
             apiEndpoint: "https://example.com",
@@ -213,7 +222,7 @@ describe("cursorUsageProbe", () => {
         spawn: () => Effect.succeed(child),
       };
       const resultFiber = yield* Effect.forkChild(
-        probeCursorUsageLimits(
+        probeCursorUsageLimitsOnLinux(
           { binaryPath: "cursor-agent", cwd: "/tmp", checkedAt: "2026-07-25T12:00:00.000Z" },
           ptyAdapter,
           clock,

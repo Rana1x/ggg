@@ -4,11 +4,20 @@ import * as Fiber from "effect/Fiber";
 
 import * as PtyAdapter from "../terminal/PtyAdapter.ts";
 
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+
 import {
   parseGrokUsageLimitsOutput,
   probeGrokUsageLimits,
   type ProbeClock,
 } from "./grokTuiUsageProbe.ts";
+
+/**
+ * Binary resolution is platform-dependent, so pin the platform rather than
+ * letting assertions depend on whichever OS the suite happens to run on.
+ */
+const probeGrokUsageLimitsOnLinux = (...args: Parameters<typeof probeGrokUsageLimits>) =>
+  probeGrokUsageLimits(...args).pipe(Effect.provideService(HostProcessPlatform, "linux"));
 
 class MockPtyChild implements PtyAdapter.PtyProcess {
   public readonly writes: string[] = [];
@@ -160,7 +169,7 @@ describe("grokTuiUsageProbe", () => {
         spawn: () => Effect.succeed(child),
       };
 
-      const result = yield* probeGrokUsageLimits(
+      const result = yield* probeGrokUsageLimitsOnLinux(
         { binaryPath: "grok", cwd: "/tmp", checkedAt: "2026-07-07T12:00:00.000Z" },
         ptyAdapter,
       );
@@ -179,7 +188,7 @@ describe("grokTuiUsageProbe", () => {
         spawn: () => Effect.succeed(child),
       };
       const resultFiber = yield* Effect.forkChild(
-        probeGrokUsageLimits(
+        probeGrokUsageLimitsOnLinux(
           { binaryPath: "grok", cwd: "/tmp", checkedAt: "2026-07-07T12:00:00.000Z" },
           ptyAdapter,
           clock,
@@ -211,7 +220,7 @@ describe("grokTuiUsageProbe", () => {
         },
       };
       const resultFiber = yield* Effect.forkChild(
-        probeGrokUsageLimits(
+        probeGrokUsageLimitsOnLinux(
           { binaryPath: "grok", cwd: "/tmp", checkedAt: "2026-07-07T12:00:00.000Z" },
           ptyAdapter,
           clock,
@@ -239,7 +248,7 @@ describe("grokTuiUsageProbe", () => {
         spawn: () => Effect.succeed(child),
       };
       const resultFiber = yield* Effect.forkChild(
-        probeGrokUsageLimits(
+        probeGrokUsageLimitsOnLinux(
           { binaryPath: "grok", cwd: "/tmp", checkedAt: "2026-07-07T12:00:00.000Z" },
           ptyAdapter,
           clock,

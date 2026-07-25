@@ -5,11 +5,21 @@ import { vi } from "vite-plus/test";
 
 import * as PtyAdapter from "../terminal/PtyAdapter.ts";
 
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+
 import {
+  CLAUDE_USAGE_PROBE_TIMEOUT_MS,
   parseClaudeUsageLimitsOutput,
   probeClaudeUsageLimits,
   type ProbeClock,
 } from "./claudeUsageProbe.ts";
+
+/**
+ * Binary resolution is platform-dependent, so pin the platform rather than
+ * letting assertions depend on whichever OS the suite happens to run on.
+ */
+const probeClaudeUsageLimitsOnLinux = (...args: Parameters<typeof probeClaudeUsageLimits>) =>
+  probeClaudeUsageLimits(...args).pipe(Effect.provideService(HostProcessPlatform, "linux"));
 
 class MockPtyChild implements PtyAdapter.PtyProcess {
   public readonly writes: string[] = [];
@@ -215,6 +225,35 @@ describe("claudeUsageProbe", () => {
     });
   });
 
+  // Captured verbatim from `claude --print /usage --output-format json` on a
+  // Pro subscription: a session line with no accompanying weekly line, plus the
+  // trailing "contributing to your limits" breakdown the CLI now appends.
+  it("parses real print-mode output that reports only a session window", () => {
+    const output = JSON.stringify({
+      type: "result",
+      subtype: "success",
+      result: [
+        "You are currently using your subscription to power your Claude Code usage",
+        "",
+        "Current session: 54% used · resets Jul 25, 10:09pm (Asia/Calcutta)",
+        "",
+        "What's contributing to your limits usage?",
+        "Last 24h · 341 requests · 3 sessions",
+        "  76% of your usage was at >150k context",
+      ].join("\n"),
+    });
+
+    expect(
+      parseClaudeUsageLimitsOutput({
+        checkedAt: "2026-07-25T12:00:00.000Z",
+        output,
+      }),
+    ).toMatchObject({
+      available: true,
+      windows: [{ kind: "session", usedPercent: 54, windowDurationMins: 300 }],
+    });
+  });
+
   it("parses Claude print-mode JSON with current session and week labels", () => {
     const output = JSON.stringify({
       type: "result",
@@ -312,7 +351,7 @@ describe("claudeUsageProbe", () => {
     Effect.gen(function* () {
       const child = new MockPtyChild();
       const resultFiber = yield* Effect.forkChild(
-        probeClaudeUsageLimits(
+        probeClaudeUsageLimitsOnLinux(
           {
             binaryPath: "claude",
             cwd: "/tmp",
@@ -330,7 +369,10 @@ describe("claudeUsageProbe", () => {
       const result = yield* Fiber.join(resultFiber);
       expect(result.usageLimits.windows.map((window) => window.usedPercent)).toEqual([12, 34]);
       expect(child.writes).toEqual([]);
-      expect(child.kill).toHaveBeenCalled();
+      // The PTY exited on its own, so cleanup must not kill it again. On
+      // Windows, killing an already-dead conpty crashes node-pty's teardown
+      // and takes the server process down with it.
+      expect(child.kill).not.toHaveBeenCalled();
     }),
   );
 
@@ -339,7 +381,7 @@ describe("claudeUsageProbe", () => {
       const child = new MockPtyChild();
       const clock = createFakeClock();
       const resultFiber = yield* Effect.forkChild(
-        probeClaudeUsageLimits(
+        probeClaudeUsageLimitsOnLinux(
           {
             binaryPath: "claude",
             cwd: "/tmp",
@@ -351,11 +393,12 @@ describe("claudeUsageProbe", () => {
         { startImmediately: true },
       );
 
-      clock.advance(4_000);
+      clock.advance(CLAUDE_USAGE_PROBE_TIMEOUT_MS);
       const result = yield* Fiber.join(resultFiber);
 
       expect(result.usageLimits.available).toBe(false);
       expect(result.rawOutput).toBe("");
+      // Timing out leaves the PTY alive, so cleanup must still kill it.
       expect(child.kill).toHaveBeenCalled();
     }),
   );
@@ -372,7 +415,7 @@ describe("claudeUsageProbe", () => {
           ),
       };
 
-      const result = yield* probeClaudeUsageLimits(
+      const result = yield* probeClaudeUsageLimitsOnLinux(
         {
           binaryPath: "claude",
           cwd: "/tmp",
@@ -399,7 +442,7 @@ describe("claudeUsageProbe", () => {
       });
 
       const resultFiber = yield* Effect.forkChild(
-        probeClaudeUsageLimits(
+        probeClaudeUsageLimitsOnLinux(
           {
             binaryPath: "claude",
             launchArgs: '--model "claude sonnet" --cwd "/tmp/with spaces" --note "say \\"hi\\""',
