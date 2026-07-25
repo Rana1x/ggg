@@ -17,6 +17,13 @@ export type { ProbeClock } from "./ptyProbeSupport.ts";
 
 const GROK_USAGE_PROBE_TIMEOUT_MS = 10_000;
 const GROK_USAGE_OUTPUT_SETTLE_MS = 200;
+/**
+ * The Grok TUI drops input written before it finishes booting, so `/usage` is
+ * re-issued a few times rather than waiting out the full probe timeout on a
+ * single dropped keystroke.
+ */
+const GROK_USAGE_COMMAND_RESEND_MS = 750;
+const GROK_USAGE_COMMAND_MAX_RESENDS = 3;
 
 export interface GrokUsageProbeResult {
   readonly usageLimits: ServerProviderUsageLimits;
@@ -105,6 +112,11 @@ function runGrokUsageProbeLoop(
     clock,
     timeoutMs: GROK_USAGE_PROBE_TIMEOUT_MS,
     onStart: () => child.write("/usage\r"),
+    resend: {
+      send: () => child.write("/usage\r"),
+      everyMs: GROK_USAGE_COMMAND_RESEND_MS,
+      maxAttempts: GROK_USAGE_COMMAND_MAX_RESENDS,
+    },
     decideAfterOutput: (rawOutput) => {
       const parsed = parseGrokUsageLimitsOutput({
         output: rawOutput,

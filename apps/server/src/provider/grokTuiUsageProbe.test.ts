@@ -230,4 +230,42 @@ describe("grokTuiUsageProbe", () => {
       expect(child.killed).toBe(true);
     }),
   );
+
+  it.effect("re-issues /usage when the TUI drops the first write", () =>
+    Effect.gen(function* () {
+      const child = new MockPtyChild();
+      const clock = createFakeClock();
+      const ptyAdapter: PtyAdapter.PtyAdapter["Service"] = {
+        spawn: () => Effect.succeed(child),
+      };
+      const resultFiber = yield* Effect.forkChild(
+        probeGrokUsageLimits(
+          { binaryPath: "grok", cwd: "/tmp", checkedAt: "2026-07-07T12:00:00.000Z" },
+          ptyAdapter,
+          clock,
+        ),
+        { startImmediately: true },
+      );
+
+      // The TUI is still booting, so the first `/usage` produces no output.
+      expect(child.writes).toEqual(["/usage\r"]);
+
+      clock.advance(750);
+
+      // The command is re-issued, and only ever as `/usage`. The retry count is
+      // capped so a genuinely unresponsive TUI still falls through to the probe
+      // timeout instead of writing forever.
+      expect(child.writes.length).toBeGreaterThan(1);
+      expect(child.writes.length).toBeLessThanOrEqual(4);
+      expect([...new Set(child.writes)]).toEqual(["/usage\r"]);
+
+      // The retry lands once the TUI is accepting input.
+      child.emitData("Weekly limit: 32%\n");
+      child.emitData("Next reset: July 11, 02:10 PT\n");
+
+      const result = yield* Fiber.join(resultFiber);
+      expect(result.usageLimits).toMatchObject({ available: true });
+      expect(result.usageLimits.windows[0]?.resetsAt).toBe("2026-07-11T09:10:00.000Z");
+    }),
+  );
 });

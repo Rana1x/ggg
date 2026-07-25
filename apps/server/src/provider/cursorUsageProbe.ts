@@ -17,6 +17,13 @@ export type { ProbeClock } from "./ptyProbeSupport.ts";
 
 const CURSOR_USAGE_PROBE_TIMEOUT_MS = 10_000;
 const CURSOR_USAGE_OUTPUT_SETTLE_MS = 200;
+/**
+ * The Cursor agent TUI drops input written before it finishes booting, so
+ * `/usage` is re-issued a few times rather than waiting out the full probe
+ * timeout on a single dropped keystroke.
+ */
+const CURSOR_USAGE_COMMAND_RESEND_MS = 750;
+const CURSOR_USAGE_COMMAND_MAX_RESENDS = 3;
 /** Cursor's `/usage` window resets on a monthly cadence, not a fixed weekly one. */
 const CURSOR_INCLUDED_WINDOW_DURATION_MINS = 30 * 24 * 60;
 
@@ -109,6 +116,11 @@ function runCursorUsageProbeLoop(
     clock,
     timeoutMs: CURSOR_USAGE_PROBE_TIMEOUT_MS,
     onStart: () => child.write("/usage\r"),
+    resend: {
+      send: () => child.write("/usage\r"),
+      everyMs: CURSOR_USAGE_COMMAND_RESEND_MS,
+      maxAttempts: CURSOR_USAGE_COMMAND_MAX_RESENDS,
+    },
     decideAfterOutput: (rawOutput) => {
       const parsed = parseCursorUsageLimitsOutput({
         output: rawOutput,

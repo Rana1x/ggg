@@ -22,7 +22,10 @@ import {
   openCodeRuntimeErrorDetail,
   type OpenCodeInventory,
 } from "../opencodeRuntime.ts";
-import { resolveOpenCodeManagedUsageLimits } from "../openCodeUsageLimits.ts";
+import {
+  connectedManagedOpenCodeProviders,
+  resolveOpenCodeManagedUsageLimits,
+} from "../openCodeUsageLimits.ts";
 import { makeUnavailableUsageLimits } from "../providerUsageLimits.ts";
 import type { Agent, ProviderListResponse } from "@opencode-ai/sdk/v2";
 
@@ -432,16 +435,21 @@ export const checkOpenCodeProviderStatus = Effect.fn("checkOpenCodeProviderStatu
     DEFAULT_OPENCODE_MODEL_CAPABILITIES,
   );
   const connectedCount = inventoryExit.value.providerList.connected.length;
+  // Only OpenCode-managed providers (Go / Zen) expose usage, so the warning is
+  // gated on *those* being connected. An inventory with only BYO upstreams
+  // (OpenAI, Anthropic, ...) reports no usage section at all rather than
+  // claiming usage information was withheld.
+  const managedConnectedCount = connectedManagedOpenCodeProviders(inventoryExit.value).length;
   const usageLimits =
     resolveOpenCodeManagedUsageLimits({
       checkedAt,
       inventory: inventoryExit.value,
     }) ??
-    (connectedCount > 0
+    (managedConnectedCount > 0
       ? makeUnavailableUsageLimits({
           source: "opencodeManaged",
           checkedAt,
-          reason: "Upstream providers did not report usage information",
+          reason: "Connected OpenCode providers did not report usage information",
         })
       : undefined);
   return buildServerProvider({

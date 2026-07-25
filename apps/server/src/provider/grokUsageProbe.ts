@@ -1,7 +1,6 @@
 import type { ServerProviderAuth } from "@t3tools/contracts";
 
 import * as Effect from "effect/Effect";
-import * as EffectAcpErrors from "effect-acp/errors";
 
 import type * as AcpSessionRuntime from "./acp/AcpSessionRuntime.ts";
 
@@ -78,16 +77,15 @@ export function grokAuthFromSubscriptionProbe(
 export function probeGrokAuthViaAcp(input: {
   readonly runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "request">;
   readonly sessionId: string;
-}): Effect.Effect<GrokAuthSubscriptionProbeResult | undefined, EffectAcpErrors.AcpError> {
+}): Effect.Effect<GrokAuthSubscriptionProbeResult | undefined> {
   return Effect.gen(function* () {
     const authRaw = yield* input.runtime
       .request(GROK_AUTH_CHECK_SUBSCRIPTION_METHOD, { sessionId: input.sessionId })
-      .pipe(
-        Effect.catchTags({
-          AcpRequestError: () => Effect.void,
-          AcpTransportError: () => Effect.void,
-        }),
-      );
+      // Auth metadata is best-effort. This probe runs after model discovery has
+      // already succeeded on the same session, so *any* ACP failure (request,
+      // transport, protocol parse, process exit, stream end) must degrade to
+      // "no auth metadata" rather than discarding the discovered models.
+      .pipe(Effect.catch(() => Effect.void));
 
     return parseGrokAuthCheckSubscription(authRaw);
   });

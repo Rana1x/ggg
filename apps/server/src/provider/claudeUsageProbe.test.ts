@@ -6,7 +6,6 @@ import { vi } from "vite-plus/test";
 import * as PtyAdapter from "../terminal/PtyAdapter.ts";
 
 import {
-  parseClaudeRuntimeUsageLimits,
   parseClaudeUsageLimitsOutput,
   probeClaudeUsageLimits,
   type ProbeClock,
@@ -214,52 +213,6 @@ describe("claudeUsageProbe", () => {
         },
       ],
     });
-  });
-
-  it("parses runtime Claude rate limit telemetry when utilization is present", () => {
-    expect(
-      parseClaudeRuntimeUsageLimits({
-        checkedAt: "2026-04-17T10:00:00.000Z",
-        rateLimits: {
-          type: "rate_limit_event",
-          rate_limit_info: {
-            status: "allowed",
-            rateLimitType: "five_hour",
-            utilization: 37,
-            resetsAt: 1776448800,
-          },
-        },
-      }),
-    ).toEqual({
-      source: "claudeStatusProbe",
-      available: true,
-      checkedAt: "2026-04-17T10:00:00.000Z",
-      windows: [
-        {
-          kind: "session",
-          label: "Session",
-          usedPercent: 37,
-          windowDurationMins: 300,
-          resetsAt: "2026-04-17T18:00:00.000Z",
-        },
-      ],
-    });
-  });
-
-  it("ignores runtime Claude telemetry when utilization is missing", () => {
-    expect(
-      parseClaudeRuntimeUsageLimits({
-        checkedAt: "2026-04-17T10:00:00.000Z",
-        rateLimits: {
-          type: "rate_limit_event",
-          rate_limit_info: {
-            status: "allowed",
-            rateLimitType: "seven_day_opus",
-            resetsAt: 1776448800,
-          },
-        },
-      }),
-    ).toBeUndefined();
   });
 
   it("parses Claude print-mode JSON with current session and week labels", () => {

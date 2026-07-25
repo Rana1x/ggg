@@ -98,7 +98,11 @@ function ProviderUsageBars(props: {
     <div className="mt-4 grid gap-3">
       {usageLimits.windows.map((window) => {
         const color = usageBarColor(window.usedPercent);
-        const roundedPercent = Math.round(window.usedPercent);
+        // The bar width and the "% remaining" label must derive from the same
+        // rounded number. Deriving the label from a rounded value and the bar
+        // from the raw one makes 99.6% read as "0% remaining" next to a bar
+        // that is visibly not full.
+        const roundedPercent = Math.round(Math.max(0, Math.min(100, window.usedPercent)));
         const remainingPercent = 100 - roundedPercent;
         const windowKey = getUsageWindowKey(window);
         const resetDateStr = formatUsageResetDate(window.resetsAt);
@@ -119,7 +123,7 @@ function ProviderUsageBars(props: {
             >
               <div
                 className={cn("h-full rounded-full transition-all", color)}
-                style={{ width: `${Math.max(0, Math.min(100, window.usedPercent))}%` }}
+                style={{ width: `${roundedPercent}%` }}
               />
             </div>
             {resetDateStr && (

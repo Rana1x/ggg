@@ -267,7 +267,35 @@ it.layer(testLayer)("checkOpenCodeProviderStatus", (it) => {
     }),
   );
 
-  it.effect("returns unavailable usage when connected providers omit usage data", () =>
+  it.effect("returns unavailable usage when connected managed providers omit usage data", () =>
+    Effect.gen(function* () {
+      runtimeMock.state.inventory = {
+        providerList: {
+          connected: ["opencode-go"],
+          all: [
+            {
+              id: "opencode-go",
+              name: "OpenCode Go",
+              env: [],
+              models: {},
+            },
+          ],
+          default: {},
+        },
+        agents: [],
+      };
+
+      const snapshot = yield* checkOpenCodeProviderStatus(makeOpenCodeSettings(), process.cwd());
+
+      NodeAssert.equal(snapshot.usageLimits?.available, false);
+      NodeAssert.equal(
+        snapshot.usageLimits?.reason,
+        "Connected OpenCode providers did not report usage information",
+      );
+    }),
+  );
+
+  it.effect("omits usage entirely when only non-managed providers are connected", () =>
     Effect.gen(function* () {
       runtimeMock.state.inventory = {
         providerList: {
@@ -287,11 +315,9 @@ it.layer(testLayer)("checkOpenCodeProviderStatus", (it) => {
 
       const snapshot = yield* checkOpenCodeProviderStatus(makeOpenCodeSettings(), process.cwd());
 
-      NodeAssert.equal(snapshot.usageLimits?.available, false);
-      NodeAssert.equal(
-        snapshot.usageLimits?.reason,
-        "Upstream providers did not report usage information",
-      );
+      // Usage limits only cover OpenCode Go / Zen, so a BYO-only inventory must
+      // not claim upstream providers withheld usage information.
+      NodeAssert.equal(snapshot.usageLimits, undefined);
     }),
   );
 });

@@ -35,66 +35,6 @@ function readObjectRecord(value: unknown): Readonly<Record<string, unknown>> | u
     : undefined;
 }
 
-function readNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function readRateLimitDurationMins(value: unknown): number | undefined {
-  switch (value) {
-    case "five_hour":
-      return 5 * 60;
-    case "seven_day":
-    case "seven_day_opus":
-    case "seven_day_sonnet":
-      return 7 * 24 * 60;
-    default:
-      return undefined;
-  }
-}
-
-function toRateLimitResetTimestamp(value: unknown): string | undefined {
-  const timestampSeconds = readNumber(value);
-  if (timestampSeconds === undefined) {
-    return undefined;
-  }
-
-  return DateTime.formatIso(DateTime.makeUnsafe(timestampSeconds * 1000));
-}
-
-export function parseClaudeRuntimeUsageLimits(input: {
-  readonly checkedAt: string;
-  readonly rateLimits: unknown;
-}): ServerProviderUsageLimits | undefined {
-  const eventRecord = readObjectRecord(input.rateLimits);
-  const rateLimitInfo =
-    readObjectRecord(eventRecord?.rate_limit_info) ?? readObjectRecord(input.rateLimits);
-  if (!rateLimitInfo) {
-    return undefined;
-  }
-
-  const usedPercent = readNumber(rateLimitInfo.utilization);
-  const windowDurationMins = readRateLimitDurationMins(rateLimitInfo.rateLimitType);
-  if (usedPercent === undefined || windowDurationMins === undefined) {
-    return undefined;
-  }
-
-  const resetsAt = toRateLimitResetTimestamp(rateLimitInfo.resetsAt);
-
-  return makeUsageLimitsSnapshot({
-    source: "claudeStatusProbe",
-    checkedAt: input.checkedAt,
-    windows: [
-      {
-        label: windowDurationMins === 5 * 60 ? "Session" : "Weekly",
-        usedPercent,
-        windowDurationMins,
-        ...(resetsAt === undefined ? {} : { resetsAt }),
-      },
-    ],
-    unavailableReason: "Could not read usage limits for this Claude account.",
-  });
-}
-
 function extractClaudeUsageText(value: string): string {
   const cleaned = stripAnsi(value).trim();
   try {

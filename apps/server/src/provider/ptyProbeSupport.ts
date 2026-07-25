@@ -41,6 +41,21 @@ export function collectPtyProbeOutput(input: {
   readonly clock: ProbeClock;
   readonly timeoutMs: number;
   readonly onStart?: () => void;
+  /**
+   * Re-issues the probe command on a timer until the probe settles.
+   *
+   * Interactive CLIs routinely drop input written before they finish painting
+   * the first frame and installing their key handlers. With a single write at
+   * spawn time a dropped command is indistinguishable from "no usage data": the
+   * probe waits out the full timeout and reports limits unavailable even for a
+   * healthy, authenticated account. Slash commands like `/usage` just reopen a
+   * panel, so re-issuing them is idempotent and safe.
+   */
+  readonly resend?: {
+    readonly send: () => void;
+    readonly everyMs: number;
+    readonly maxAttempts: number;
+  };
   readonly decideAfterOutput?: (rawOutput: string) => PtyProbeOutputDecision;
 }): Promise<string> {
   return new Promise((resolve) => {
@@ -48,6 +63,8 @@ export function collectPtyProbeOutput(input: {
     let settled = false;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    let resendTimer: ReturnType<typeof setTimeout> | undefined;
+    let resendAttempts = 0;
     let offData: () => void = () => {};
     let offExit: () => void = () => {};
 
@@ -58,6 +75,29 @@ export function collectPtyProbeOutput(input: {
       }
     };
 
+    const clearResendTimer = () => {
+      if (resendTimer) {
+        input.clock.clearTimeout(resendTimer);
+        resendTimer = undefined;
+      }
+    };
+
+    const scheduleResend = () => {
+      const resend = input.resend;
+      if (!resend || resendAttempts >= resend.maxAttempts) return;
+      resendTimer = input.clock.setTimeout(() => {
+        resendTimer = undefined;
+        if (settled) return;
+        resendAttempts += 1;
+        try {
+          resend.send();
+        } catch {
+          // A closed PTY surfaces on the exit listener; nothing to do here.
+        }
+        scheduleResend();
+      }, resend.everyMs);
+    };
+
     const finish = () => {
       if (settled) return;
       settled = true;
@@ -65,6 +105,7 @@ export function collectPtyProbeOutput(input: {
         input.clock.clearTimeout(timeout);
       }
       clearSettleTimer();
+      clearResendTimer();
       offData();
       offExit();
       killPtyProcessQuietly(input.child);
@@ -91,7 +132,10 @@ export function collectPtyProbeOutput(input: {
       input.onStart?.();
     } catch {
       finish();
+      return;
     }
+
+    scheduleResend();
   });
 }
 

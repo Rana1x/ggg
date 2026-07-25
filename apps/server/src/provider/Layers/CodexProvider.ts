@@ -401,9 +401,13 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     ],
     { concurrency: "unbounded" },
   );
+  // Rate limits are an optional enrichment of the snapshot. `Effect.catch` only
+  // recovers typed failures, so a defect thrown while decoding this response
+  // would take down the whole Codex provider probe. Catch the full cause and
+  // degrade to "no usage" instead.
   const rateLimitsResponse = yield* client
     .request("account/rateLimits/read", undefined)
-    .pipe(Effect.catch(() => Effect.void));
+    .pipe(Effect.catchCause(() => Effect.void));
 
   return {
     account: accountResponse,

@@ -106,20 +106,30 @@ function extractUsageWindow(
   return undefined;
 }
 
+/**
+ * Connected providers this feature can report usage for. Only the
+ * OpenCode-managed providers (Go / Zen) expose usage fields, so BYO upstreams
+ * such as OpenAI or Anthropic are deliberately excluded — they have no usage to
+ * be "missing", and callers must not warn about them.
+ */
+export function connectedManagedOpenCodeProviders(
+  inventory: OpenCodeInventory,
+): ReadonlyArray<ManagedProviderRecord> {
+  const connected = new Set(inventory.providerList.connected);
+  return inventory.providerList.all.filter(
+    (provider) =>
+      connected.has(provider.id) && getOpenCodeManagedProviderDescriptor(provider.id) !== undefined,
+  );
+}
+
 export function resolveOpenCodeManagedUsageLimits(input: {
   readonly checkedAt: string;
   readonly inventory: OpenCodeInventory;
 }): ServerProviderUsageLimits | undefined {
-  const connected = new Set(input.inventory.providerList.connected);
-  const windows = input.inventory.providerList.all
-    .filter((provider) => connected.has(provider.id))
-    .flatMap((provider) => {
-      if (!getOpenCodeManagedProviderDescriptor(provider.id)) {
-        return [];
-      }
-      const window = extractUsageWindow(provider);
-      return window ? [window] : [];
-    });
+  const windows = connectedManagedOpenCodeProviders(input.inventory).flatMap((provider) => {
+    const window = extractUsageWindow(provider);
+    return window ? [window] : [];
+  });
 
   if (windows.length === 0) {
     return undefined;
