@@ -1418,28 +1418,11 @@ function ChatMarkdown({
         return <p {...props}>{renderSkillInlineMarkdownChildren(children, skills)}</p>;
       },
       ol({ node, start, style, ...props }) {
-        const itemCount =
-          node?.children.reduce(
-            (count, child) =>
-              child.type === "element" && child.tagName === "li" ? count + 1 : count,
-            0,
-          ) ?? 0;
-        const extraMarkerDigits = orderedListMarkerExtraDigits(
-          typeof start === "number" ? start : undefined,
-          itemCount,
-        );
-        return (
-          <ol
-            {...props}
-            start={start}
-            style={
-              {
-                ...style,
-                "--chat-markdown-ol-marker-extra": String(extraMarkerDigits),
-              } as React.CSSProperties
-            }
-          />
-        );
+        const items = node?.children.filter((c) => c.type === "element" && c.tagName === "li");
+        const first = typeof start === "number" ? start : undefined;
+        const extra = orderedListMarkerExtraDigits(first, items?.length ?? 0);
+        const olStyle = { ...style, "--chat-markdown-ol-marker-extra": String(extra) };
+        return <ol {...props} start={start} style={olStyle as React.CSSProperties} />;
       },
       li({ node, children, ...props }) {
         const listItemStart = node?.position?.start.offset;
