@@ -1,5 +1,25 @@
 import Foundation
 
+struct NativeSourceControlStatusObservation {
+    private var latestLocal: VCSLocalStatus?
+
+    mutating func consume(_ event: VCSStatusEvent) -> FeatureSourceControlStatus? {
+        switch event {
+        case let .snapshot(local, remote):
+            latestLocal = local
+            guard remote != nil || !local.isRepo || !local.hasPrimaryRemote else { return nil }
+            return NativeWorkspaceMapper.sourceControl(local: local, remote: remote)
+        case let .localUpdated(local):
+            latestLocal = local
+            guard !local.isRepo || !local.hasPrimaryRemote else { return nil }
+            return NativeWorkspaceMapper.sourceControl(local: local, remote: nil)
+        case let .remoteUpdated(remote):
+            guard let latestLocal else { return nil }
+            return NativeWorkspaceMapper.sourceControl(local: latestLocal, remote: remote)
+        }
+    }
+}
+
 enum NativeWorkspaceMapper {
     static func files(
         _ entries: [ProjectEntry],
@@ -67,19 +87,51 @@ enum NativeWorkspaceMapper {
     }
 
     static func sourceControl(_ status: VCSStatus) -> FeatureSourceControlStatus {
-        FeatureSourceControlStatus(
+        sourceControl(
             isRepository: status.isRepo,
             branch: status.refName,
             aheadCount: status.aheadCount,
             behindCount: status.behindCount,
-            files: status.workingTree.files.map {
+            workingTree: status.workingTree,
+            pullRequest: status.pr
+        )
+    }
+
+    static func sourceControl(
+        local: VCSLocalStatus,
+        remote: VCSRemoteStatus?
+    ) -> FeatureSourceControlStatus {
+        sourceControl(
+            isRepository: local.isRepo,
+            branch: local.refName,
+            aheadCount: remote?.aheadCount ?? 0,
+            behindCount: remote?.behindCount ?? 0,
+            workingTree: local.workingTree,
+            pullRequest: remote?.pr
+        )
+    }
+
+    private static func sourceControl(
+        isRepository: Bool,
+        branch: String?,
+        aheadCount: Int,
+        behindCount: Int,
+        workingTree: VCSWorkingTree,
+        pullRequest: VCSChangeRequest?
+    ) -> FeatureSourceControlStatus {
+        FeatureSourceControlStatus(
+            isRepository: isRepository,
+            branch: branch,
+            aheadCount: aheadCount,
+            behindCount: behindCount,
+            files: workingTree.files.map {
                 FeatureSourceControlFile(
                     path: $0.path,
                     state: .modified,
                     isStaged: false
                 )
             },
-            pullRequest: status.pr.map {
+            pullRequest: pullRequest.map {
                 FeaturePullRequest(
                     number: $0.number,
                     title: $0.title,
