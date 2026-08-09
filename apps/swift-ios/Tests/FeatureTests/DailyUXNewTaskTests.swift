@@ -6,6 +6,40 @@ import UIKit
 @Suite("Message-first task creation")
 struct DailyUXNewTaskTests {
     @Test
+    func initialProjectUsesRecentActivityUnlessAProjectWasRequested() {
+        let value = snapshot(
+            projects: [project("alpha", "Alpha"), project("zulu", "Zulu")],
+            threads: [
+                thread("metadata-change", projectID: "alpha", updatedAt: 100, lastActivityAt: 10),
+                thread("recent-use", projectID: "zulu", updatedAt: 20),
+            ]
+        )
+
+        #expect(DailyUXCreationContext.initialProject(in: value, requestedProjectID: nil)?.id == "zulu")
+        #expect(DailyUXCreationContext.initialProject(in: value, requestedProjectID: "alpha")?.id == "alpha")
+    }
+
+    @Test
+    func initialProjectSkipsMissingSelectionsAndFallsBackDeterministically() {
+        let projects = [project("zulu", "Zulu"), project("alpha", "Alpha")]
+        let missing = thread("deleted", projectID: "deleted", updatedAt: 30)
+        let recent = thread("recent", projectID: "zulu", updatedAt: 20)
+
+        #expect(
+            DailyUXCreationContext.initialProject(
+                in: snapshot(projects: projects, threads: [missing, recent]),
+                requestedProjectID: "deleted"
+            )?.id == "zulu"
+        )
+        #expect(
+            DailyUXCreationContext.initialProject(
+                in: snapshot(projects: projects, threads: [missing]),
+                requestedProjectID: nil
+            )?.id == "alpha"
+        )
+    }
+
+    @Test
     func requestNormalizesLegacyModesAndKeepsImageBytes() {
         let image = FeatureDraftAttachment(
             data: Data([1, 2, 3]),
@@ -504,5 +538,27 @@ struct DailyUXNewTaskTests {
         #expect(max(prepared.size.width, prepared.size.height) <= 2_048)
         #expect(max(thumbnail.size.width, thumbnail.size.height) <= 160)
         #expect(attachment.mimeType == "image/jpeg")
+    }
+
+    private func project(_ id: String, _ name: String) -> FeatureProject {
+        FeatureProject(id: id, environmentID: "environment", name: name, path: "/\(id)")
+    }
+
+    private func thread(
+        _ id: String, projectID: String,
+        updatedAt: TimeInterval,
+        lastActivityAt: TimeInterval? = nil
+    ) -> FeatureThread {
+        FeatureThread(
+            id: id,
+            projectID: projectID,
+            title: id,
+            updatedAt: Date(timeIntervalSince1970: updatedAt),
+            lastActivityAt: lastActivityAt.map(Date.init(timeIntervalSince1970:))
+        )
+    }
+
+    private func snapshot(projects: [FeatureProject], threads: [FeatureThread]) -> FeatureSnapshot {
+        FeatureSnapshot(projects: projects, threads: threads)
     }
 }

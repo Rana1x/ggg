@@ -119,6 +119,28 @@ enum DailyUXCreationContext {
         )
     }
 
+    static func initialProject(
+        in snapshot: FeatureSnapshot,
+        requestedProjectID: String?
+    ) -> FeatureProject? {
+        let groups = projectGroups(in: snapshot)
+        func resolve(_ projectID: String, environmentID: String? = nil) -> FeatureProject? {
+            guard let group = DailyUXProjectGrouping.group(containing: projectID, in: groups)
+            else { return nil }
+            let environmentID = environmentID
+                ?? snapshot.projects.first(where: { $0.id == projectID })?.environmentID
+            return group.preferredProject(environmentID: environmentID)
+        }
+
+        if let requestedProjectID, let requested = resolve(requestedProjectID) {
+            return requested
+        }
+
+        return snapshot.threads.sorted(by: recentUseOrder).lazy.compactMap {
+            resolve($0.projectID, environmentID: $0.environmentID)
+        }.first ?? groups.first?.projects.first
+    }
+
     static func logicalProjectID(
         for project: FeatureProject,
         in snapshot: FeatureSnapshot
@@ -144,6 +166,13 @@ enum DailyUXCreationContext {
         return activeEnvironmentID.flatMap {
             snapshot.preferencesByEnvironment?[$0]
         } ?? FeatureEnvironmentPreferences()
+    }
+
+    private static func recentUseOrder(_ lhs: FeatureThread, _ rhs: FeatureThread) -> Bool {
+        let lhsDate = lhs.lastActivityAt ?? lhs.updatedAt
+        let rhsDate = rhs.lastActivityAt ?? rhs.updatedAt
+        if lhsDate != rhsDate { return lhsDate > rhsDate }
+        return lhs.id < rhs.id
     }
 
     static func providers(
