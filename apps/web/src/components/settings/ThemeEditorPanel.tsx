@@ -347,8 +347,23 @@ export function ThemeEditorPanel({
   // comes back when the editor closes, including on cancel.
   useEffect(() => {
     if (!open || !isDraftSeeded) return;
-    applyThemeColorPreview(colorsByAppearance[activeAppearance], activeAppearance, sidebarArtwork);
-  }, [activeAppearance, colorsByAppearance, isDraftSeeded, open, sidebarArtwork]);
+    applyThemeColorPreview(
+      colorsByAppearance[activeAppearance],
+      activeAppearance,
+      sidebarArtwork,
+      // Match what saving will keep: merges retain the target's wallpaper,
+      // edits the edited theme's, and new drafts none.
+      mergeTarget ? mergeTarget.wallpaper : editingTheme?.wallpaper,
+    );
+  }, [
+    activeAppearance,
+    colorsByAppearance,
+    editingTheme,
+    isDraftSeeded,
+    mergeTarget,
+    open,
+    sidebarArtwork,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -674,6 +689,7 @@ export function ThemeEditorPanel({
               ...mergeTarget.variants,
               ...Object.fromEntries(editedModes.map((mode) => [mode, colorsForSave[mode]])),
             },
+            ...(mergeTarget.wallpaper ? { wallpaper: mergeTarget.wallpaper } : {}),
             ...(sidebarArtwork ? { sidebarArtwork: true } : {}),
             ...(mergeTarget.managed === true && !isAdvanced ? { managed: true } : {}),
           }),
@@ -705,6 +721,9 @@ export function ThemeEditorPanel({
             ...(getThemeModes(editingTheme).length > 1
               ? { variants: { [variantAppearance]: colorsForSave[variantAppearance] } }
               : {}),
+            // The editor has no wallpaper controls; an imported wallpaper
+            // survives edits untouched.
+            ...(editingTheme.wallpaper ? { wallpaper: editingTheme.wallpaper } : {}),
             ...(sidebarArtwork ? { sidebarArtwork: true } : {}),
             ...(isAdvanced ? {} : { managed: true }),
           }),
@@ -732,6 +751,7 @@ export function ThemeEditorPanel({
               ...mergeTarget.variants,
               [activeAppearance]: colorsForSave[activeAppearance],
             },
+            ...(mergeTarget.wallpaper ? { wallpaper: mergeTarget.wallpaper } : {}),
             ...(sidebarArtwork ? { sidebarArtwork: true } : {}),
             ...(mergeTarget.managed === true && !isAdvanced ? { managed: true } : {}),
           }),
