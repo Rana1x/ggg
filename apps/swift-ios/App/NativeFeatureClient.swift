@@ -3733,6 +3733,7 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
             id: environment.id,
             name: environment.label,
             endpoint: environment.httpBaseURL.absoluteString,
+            serverVersion: environment.descriptor?.serverVersion,
             isActive: environment.id == activeID,
             connectionState: environmentConnectionStates[environment.id],
             connectionDetail: environmentConnectionDetails[environment.id]
