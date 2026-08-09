@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import T3Code
 
@@ -25,6 +26,90 @@ struct FeatureToolStateTests {
         #expect(FeatureFilePreviewKind.infer(path: "Package.swift") == .source)
         #expect(FeatureFilePreviewKind.infer(path: "LICENSE") == .plainText)
         #expect(FeatureFilePreviewKind.infer(path: "template", language: "html") == .source)
+    }
+
+    @Test
+    func workspaceFileLinksResolveRelativeAndContainedAbsolutePaths() throws {
+        let relative = try #require(URL(string: "docs/My%20Notes.txt#L12"))
+        #expect(
+            FeatureWorkspaceFileLink(url: relative, workspaceRoot: "/repo")?.path
+                == "docs/My Notes.txt"
+        )
+
+        let absolute = URL(fileURLWithPath: "/repo/Sources/App.swift")
+        #expect(
+            FeatureWorkspaceFileLink(url: absolute, workspaceRoot: "/repo")?.path
+                == "Sources/App.swift"
+        )
+    }
+
+    @Test
+    func workspaceFileLinksStripLineAndColumnPositions() throws {
+        let bareFile = try #require(URL(string: "./README.md:42"))
+        #expect(
+            FeatureWorkspaceFileLink(url: bareFile, workspaceRoot: "/repo")?.path
+                == "README.md"
+        )
+
+        let relative = try #require(URL(string: "Sources/App.swift:42:7"))
+        #expect(
+            FeatureWorkspaceFileLink(url: relative, workspaceRoot: "/repo")?.path
+                == "Sources/App.swift"
+        )
+
+        let absolute = try #require(URL(string: "/repo/Sources/App.swift:42"))
+        #expect(
+            FeatureWorkspaceFileLink(url: absolute, workspaceRoot: "/repo")?.path
+                == "Sources/App.swift"
+        )
+    }
+
+    @Test
+    func workspaceFileLinksResolvePositionedConventionalFilesWithoutExtensions() throws {
+        let makefile = try #require(URL(string: "Makefile:12"))
+        #expect(
+            FeatureWorkspaceFileLink(url: makefile, workspaceRoot: "/repo")?.path
+                == "Makefile"
+        )
+
+        let license = try #require(URL(string: "LICENSE:4"))
+        #expect(
+            FeatureWorkspaceFileLink(url: license, workspaceRoot: "/repo")?.path
+                == "LICENSE"
+        )
+    }
+
+    @Test
+    func workspaceFileLinksRejectExternalAndEscapingDestinations() throws {
+        let web = try #require(URL(string: "https://example.com/readme.txt"))
+        #expect(FeatureWorkspaceFileLink(url: web, workspaceRoot: "/repo") == nil)
+
+        let escape = try #require(URL(string: "../../secret.txt"))
+        #expect(FeatureWorkspaceFileLink(url: escape, workspaceRoot: "/repo") == nil)
+
+        let outside = URL(fileURLWithPath: "/other/secret.txt")
+        #expect(FeatureWorkspaceFileLink(url: outside, workspaceRoot: "/repo") == nil)
+
+        let authority = try #require(URL(string: "//example.com/repo/README.md"))
+        #expect(FeatureWorkspaceFileLink(url: authority, workspaceRoot: "/repo") == nil)
+
+        let phone = try #require(URL(string: "tel:123"))
+        #expect(FeatureWorkspaceFileLink(url: phone, workspaceRoot: "/repo") == nil)
+
+        let reverseDNS = try #require(URL(string: "org.example:123"))
+        #expect(FeatureWorkspaceFileLink(url: reverseDNS, workspaceRoot: "/repo") == nil)
+
+        let ambiguousBareFile = try #require(URL(string: "README.md:42"))
+        #expect(FeatureWorkspaceFileLink(url: ambiguousBareFile, workspaceRoot: "/repo") == nil)
+    }
+
+    @Test
+    func workspaceFileLinksDecodeEscapesExactlyOnce() throws {
+        let literalPercent = try #require(URL(string: "docs/a%2520b.txt"))
+        #expect(
+            FeatureWorkspaceFileLink(url: literalPercent, workspaceRoot: "/repo")?.path
+                == "docs/a%20b.txt"
+        )
     }
 
     @Test
