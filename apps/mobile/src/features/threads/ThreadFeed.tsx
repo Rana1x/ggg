@@ -49,6 +49,7 @@ import Animated, { FadeIn, FadeInUp, type SharedValue } from "react-native-reani
 import { useThemeColor } from "../../lib/useThemeColor";
 import { useFontFamily } from "../../lib/useFontFamily";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { isPrivateLinkHost } from "../../lib/privateLinkHost";
 import {
   hasNativeSelectableMarkdownText,
   SelectableMarkdownText,
@@ -265,7 +266,11 @@ const MarkdownExternalLink = memo(function MarkdownExternalLink(props: {
   readonly host: string;
   readonly href: string;
 }) {
-  const [failed, setFailed] = useState(() => failedMarkdownFaviconHosts.has(props.host));
+  // A favicon service cannot resolve a private host. Skip the request so the
+  // host name stays inside the network.
+  const [failed, setFailed] = useState(
+    () => isPrivateLinkHost(props.host) || failedMarkdownFaviconHosts.has(props.host),
+  );
 
   return (
     <NativeText
