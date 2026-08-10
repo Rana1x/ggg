@@ -41,6 +41,15 @@ Arch Linux:
 yay -S t3code-bin
 ```
 
+### Windows Subsystem for Linux
+
+When the desktop app runs a WSL backend, it installs the matching server runtime into
+`~/.t3/runtime` inside the selected distro. The first launch after installing or updating T3 Code
+may take a little longer while that runtime is extracted. Later launches reuse the Linux-local
+copy so startup does not depend on reading application files through `/mnt/c`. After a successful
+launch, T3 Code keeps the current runtime and one previous version for rollback and removes older
+runtime caches automatically.
+
 ## Providers
 
 T3 Code drives provider CLIs; it does not ship them. Install the CLI for each provider you want

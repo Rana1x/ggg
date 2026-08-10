@@ -10,6 +10,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
 import {
+  buildWslRuntimePruneScript,
+  buildWslRuntimeInstallScript,
   buildWslNodeEnvPreamble,
   DesktopWslDistroListError,
   formatMissingToolsReason,
@@ -19,7 +21,9 @@ import {
   parseNodeVersion,
   parseResolvedPath,
   parseToolchainReport,
+  parseWslRuntimeRoot,
   probeWslDistros,
+  sanitizeWslRuntimeId,
 } from "./DesktopWslEnvironment.ts";
 
 const encoder = new TextEncoder();
@@ -122,6 +126,65 @@ describe("buildWslNodeEnvPreamble", () => {
 
   it("keeps the shared resolver permissive when no Node engine range is provided", () => {
     expect(buildWslNodeEnvPreamble()).toContain("T3_NODE_ENGINE_RANGE=''");
+  });
+});
+
+describe("WSL runtime cache", () => {
+  it("sanitizes cache ids before interpolating them into Linux paths", () => {
+    expect(sanitizeWslRuntimeId("1.2.3/x64; touch /tmp/nope")).toBe("1.2.3_x64__touch__tmp_nope");
+  });
+
+  it("installs through a temporary directory and only reuses valid completed caches", () => {
+    const script = buildWslRuntimeInstallScript(
+      "/mnt/c/Program Files/T3 Code/wsl-runtime.tar.gz",
+      "1.2.3-x64",
+    );
+
+    expect(script).toContain('  [ -f "$ready_marker" ] &&');
+    expect(script).toContain('  [ -f "$runtime_root/apps/server/dist/bin.mjs" ] &&');
+    expect(script).toContain('  [ -f "$runtime_root/node_modules/effect/package.json" ]');
+    expect(script).toContain("if runtime_is_ready; then");
+    expect(script).toContain("trap 'exit 1' HUP INT TERM");
+    expect(script).toContain('exec 9> "$runtime_lock"');
+    expect(script).toContain("flock -x 9");
+    expect(script).not.toContain("runtime_lock_pid");
+    expect(script).not.toContain("sleep 0.1");
+    expect(script).not.toContain('rm -rf "$runtime_lock"');
+    expect(script).toContain('mv -T "$runtime_root" "$runtime_stale"');
+    expect(script).toContain('mktemp -d "$runtime_parent/.1.2.3-x64.tmp.XXXXXX"');
+    expect(script).toContain(
+      "tar -xzf '/mnt/c/Program Files/T3 Code/wsl-runtime.tar.gz' -C \"$runtime_tmp\"",
+    );
+    expect(script).toContain('test -f "$runtime_tmp/apps/server/dist/bin.mjs"');
+    expect(script).toContain('test -f "$runtime_tmp/node_modules/effect/package.json"');
+    expect(script).toContain('mv -T "$runtime_tmp" "$runtime_root"');
+    expect(script).not.toContain('rm -rf "$runtime_root"');
+
+    const lockAcquired = script.indexOf("flock -x 9");
+    const readinessAfterLock = script.indexOf("if runtime_is_ready; then", lockAcquired + 1);
+    const existingRuntimeMoved = script.indexOf('mv -T "$runtime_root" "$runtime_stale"');
+    expect(lockAcquired).toBeGreaterThan(-1);
+    expect(readinessAfterLock).toBeGreaterThan(lockAcquired);
+    expect(existingRuntimeMoved).toBeGreaterThan(readinessAfterLock);
+  });
+
+  it("parses only absolute Linux runtime paths", () => {
+    expect(parseWslRuntimeRoot("runtimeRoot:/home/josh/.t3/runtime/1.2.3-x64\n")).toBe(
+      "/home/josh/.t3/runtime/1.2.3-x64",
+    );
+    expect(parseWslRuntimeRoot("runtimeRoot:relative/path\n")).toBeNull();
+    expect(parseWslRuntimeRoot("noise\n")).toBeNull();
+  });
+
+  it("prunes completed runtimes except the current and newest previous cache", () => {
+    const script = buildWslRuntimePruneScript("1.2.3/x64");
+
+    expect(script).toContain('current_runtime="$runtime_parent/1.2.3_x64"');
+    expect(script).toContain('[ "$candidate" -nt "$previous_runtime" ]');
+    expect(script).toContain('[ "$candidate" != "$current_runtime" ] || continue');
+    expect(script).toContain('[ "$candidate" != "$previous_runtime" ] || continue');
+    expect(script).toContain('[ -f "$candidate/.t3code-wsl-runtime-ready" ] || continue');
+    expect(script).toContain('rm -rf -- "$candidate"');
   });
 });
 

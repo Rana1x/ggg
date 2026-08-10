@@ -93,6 +93,14 @@ const DESKTOP_BACKEND_ENV_NAMES = [
 const WSL_FORWARDED_ENV_NAMES = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"] as const;
 
 const WSL_SERVER_SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const WSL_RUNTIME_ARCHIVE_NAME = "wsl-runtime.tar.gz";
+const WSL_RUNTIME_ARCHIVE_HASH_NAME = `${WSL_RUNTIME_ARCHIVE_NAME}.sha256`;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
+
+export const parseWslRuntimeArchiveHash = (value: string): string | null => {
+  const trimmed = value.trim();
+  return SHA256_HEX_PATTERN.test(trimmed) ? trimmed.toLowerCase() : null;
+};
 
 const backendChildEnvPatch = (): Record<string, string | undefined> =>
   Object.fromEntries(DESKTOP_BACKEND_ENV_NAMES.map((name) => [name, undefined]));
@@ -221,6 +229,7 @@ interface WslPreflightSuccess {
   // PATH captured from the same login shell after the shared resolver loaded
   // version managers. The launch forwards this value directly without a shell.
   readonly resolvedPath: string;
+  readonly runtimeId?: string;
 }
 
 interface WslPreflightFailure {
@@ -239,7 +248,11 @@ const WSL_TRANSIENT_PREFLIGHT_RETRY_LIMIT = 12;
 const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(function* (input: {
   readonly distro: string | null;
   readonly windowsEntryPath: string;
-  readonly windowsRepoRoot: string;
+  readonly windowsAppRoot: string;
+  readonly runtimeArchive: {
+    readonly windowsPath: string;
+    readonly runtimeId: string;
+  } | null;
   readonly allowBuild: boolean;
 }): Effect.fn.Return<
   WslPreflightSuccess | WslPreflightFailure,
@@ -299,16 +312,36 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
     } as const;
   }
 
-  const linuxEntry = yield* wslEnv.windowsToWslPath(runningDistro, input.windowsEntryPath);
-  if (Option.isNone(linuxEntry)) {
+  const mountedAppRoot = yield* wslEnv.windowsToWslPath(runningDistro, input.windowsAppRoot);
+  if (Option.isNone(mountedAppRoot)) {
     return {
       _tag: "Failed",
-      reason: `wslpath conversion failed for ${input.windowsEntryPath}`,
+      reason: `wslpath conversion failed for ${input.windowsAppRoot}`,
       fatal: false,
     } as const;
   }
 
-  const nodePtyResult = yield* wslEnv.ensureNodePty(runningDistro, input.windowsRepoRoot, {
+  let linuxAppRoot = mountedAppRoot.value;
+  let runtimeId: string | undefined;
+  if (input.runtimeArchive !== null) {
+    const runtime = yield* wslEnv.prepareRuntime(
+      runningDistro,
+      input.runtimeArchive.windowsPath,
+      input.runtimeArchive.runtimeId,
+    );
+    if (runtime.ok) {
+      linuxAppRoot = runtime.linuxAppRoot;
+      runtimeId = input.runtimeArchive.runtimeId;
+    } else {
+      yield* Effect.logWarning(
+        "Could not stage the WSL runtime; launching from the mounted application instead.",
+        { reason: runtime.reason },
+      );
+    }
+  }
+  const linuxEntryPath = `${linuxAppRoot}/apps/server/dist/bin.mjs`;
+
+  const nodePtyResult = yield* wslEnv.ensureNodePty(runningDistro, linuxAppRoot, {
     allowBuild: input.allowBuild,
     nodeEngineRange: serverPackageJson.engines.node,
   });
@@ -324,9 +357,10 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
   return {
     _tag: "Ready",
     runningDistro,
-    linuxEntryPath: linuxEntry.value,
+    linuxEntryPath,
     nodePath: nodePtyResult.nodePath,
     resolvedPath: nodePtyResult.resolvedPath,
+    ...(runtimeId === undefined ? {} : { runtimeId }),
   } as const;
 });
 
@@ -428,6 +462,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
 > {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
+  const fileSystem = yield* FileSystem.FileSystem;
 
   // Bind to 0.0.0.0 inside WSL so the backend is reachable both via
   // WSL2's automatic localhost forwarding (wslhost: Windows 127.0.0.1
@@ -464,22 +499,49 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     ...buildObservabilityFragment(input.observabilitySettings),
   };
 
-  // In packaged builds environment.appRoot is .../resources/app.asar — an
-  // archive FILE. The Windows primary reads its entry through
-  // ELECTRON_RUN_AS_NODE (asar-aware), but the WSL backend launches plain
-  // `wsl.exe -- node`, which can't read inside an asar. electron-builder unpacks
-  // the server bundle + node-pty (see asarUnpack in build-desktop-artifact.ts)
-  // to the app.asar.unpacked sibling, so point WSL there. In dev appRoot is
-  // already a real directory, so this is a no-op.
+  // Packaged Windows builds carry a compressed Linux runtime beside app.asar.
+  // Install it once into the distro's ext4 filesystem so Node doesn't resolve
+  // the server's module graph through slow /mnt/c DrvFS reads on every launch.
+  // Older/local packages without the archive retain the mounted-directory path
+  // as a compatibility fallback; dev appRoot is already a real directory.
   const wslAppRoot = environment.isPackaged
     ? environment.path.join(environment.resourcesPath, "app.asar.unpacked")
     : environment.appRoot;
   const wslEntryPath = environment.path.join(wslAppRoot, "apps/server/dist/bin.mjs");
-
+  const wslRuntimeArchivePath = environment.path.join(
+    environment.resourcesPath,
+    WSL_RUNTIME_ARCHIVE_NAME,
+  );
+  const wslRuntimeArchiveHashPath = environment.path.join(
+    environment.resourcesPath,
+    WSL_RUNTIME_ARCHIVE_HASH_NAME,
+  );
+  const hasWslRuntimeArchive = environment.isPackaged
+    ? yield* fileSystem.exists(wslRuntimeArchivePath).pipe(Effect.orElseSucceed(() => false))
+    : false;
+  const runtimeArchiveHash = hasWslRuntimeArchive
+    ? yield* fileSystem.readFileString(wslRuntimeArchiveHashPath).pipe(
+        Effect.map(parseWslRuntimeArchiveHash),
+        Effect.orElseSucceed(() => null),
+      )
+    : null;
+  if (hasWslRuntimeArchive && runtimeArchiveHash === null) {
+    yield* Effect.logWarning(
+      "Ignoring the WSL runtime archive because its SHA-256 identity is missing or invalid; launching from the mounted application instead.",
+      { hashPath: wslRuntimeArchiveHashPath },
+    );
+  }
   const preflight = yield* runWslPreflight({
     distro: input.distro,
     windowsEntryPath: wslEntryPath,
-    windowsRepoRoot: wslAppRoot,
+    windowsAppRoot: wslAppRoot,
+    runtimeArchive:
+      runtimeArchiveHash === null
+        ? null
+        : {
+            windowsPath: wslRuntimeArchivePath,
+            runtimeId: `${environment.appVersion}-${environment.processArch}-${runtimeArchiveHash}`,
+          },
     // Packaged builds ship a prebuilt Linux node-pty (built on Linux in CI and
     // attached to the Windows artifact — see build-desktop-artifact.ts), so the
     // WSL backend never needs a compiler, node-gyp, or network on first launch.
@@ -550,6 +612,9 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     httpBaseUrl,
     captureOutput: true,
     ...(runningDistro !== null ? { runningDistro } : {}),
+    ...(preflight._tag === "Ready" && preflight.runtimeId !== undefined
+      ? { wslRuntimeId: preflight.runtimeId }
+      : {}),
   };
 
   // Forward the dev-server URL as an explicit CLI flag so the WSL backend's
