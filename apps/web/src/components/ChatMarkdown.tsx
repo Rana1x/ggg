@@ -9,6 +9,7 @@ import {
   WrapTextIcon,
 } from "lucide-react";
 import type { ScopedThreadRef, ServerProviderSkill } from "@t3tools/contracts";
+import { isPrivateHost } from "@t3tools/shared/privateHost";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -851,7 +852,9 @@ const MarkdownLinkFavicon = memo(function MarkdownLinkFavicon({ host }: { host: 
   const [failedHost, setFailedHost] = useState<string | null>(null);
   return (
     <span className="chat-markdown-link-favicon" aria-hidden>
-      {failedHost === host || failedFaviconHosts.has(host) ? (
+      {/* A private host never reaches the favicon provider. It cannot resolve
+          one, and the request would disclose the host name. */}
+      {isPrivateHost(host) || failedHost === host || failedFaviconHosts.has(host) ? (
         <GlobeIcon className={MARKDOWN_LINK_FAVICON_CLASS_NAME} />
       ) : (
         <img

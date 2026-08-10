@@ -1,3 +1,5 @@
+import { isPrivateHost } from "@t3tools/shared/privateHost";
+
 /**
  * Favicon helpers for the preview tab strip.
  *
@@ -13,6 +15,9 @@ export function faviconUrlForOrigin(rawUrl: string | null | undefined, size = 32
     const url = new URL(rawUrl);
     if (!url.host) return null;
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    // A preview URL often points at a dev server or a tailnet host. Send no
+    // such host name to the favicon provider, which cannot resolve it anyway.
+    if (isPrivateHost(url.hostname)) return null;
     return `${FAVICON_PROVIDER}?domain=${encodeURIComponent(url.host)}&sz=${size}`;
   } catch {
     return null;
