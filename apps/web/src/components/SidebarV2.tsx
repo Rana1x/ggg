@@ -92,7 +92,11 @@ import { useMarkThreadUnread, useThreadActions } from "../hooks/useThreadActions
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { openCommandPalette } from "../commandPaletteBus";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
-import { useClientSettings, useUpdateClientSettings } from "../hooks/useSettings";
+import {
+  useClientSettings,
+  usePrimarySettings,
+  useUpdateClientSettings,
+} from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
@@ -1234,6 +1238,10 @@ function ProjectRemovalConfirmation({
   const targetLabel = singleMember?.title ?? projectGroup?.displayName ?? "this project";
   const isWholeGroup =
     projectGroup !== null && members.length === projectGroup.memberProjects.length;
+  const deleteOrphanedImmediately = usePrimarySettings(
+    (settings) => settings.worktrees.deleteOrphanedImmediately,
+  );
+  const removesOrphanedWorktrees = deleteOrphanedImmediately && threadCount > 0;
 
   return (
     <AlertDialog open={candidate !== null} onOpenChange={onOpenChange}>
@@ -1254,7 +1262,9 @@ function ProjectRemovalConfirmation({
               </span>
             ) : null}
             <span className="block">
-              Files on disk, Git branches, and worktrees are not deleted.
+              {removesOrphanedWorktrees
+                ? "Files on disk and Git branches are not deleted. Worktrees left without threads are removed."
+                : "Files on disk, Git branches, and worktrees are not deleted."}
               {!isWholeGroup ? " Other grouped project entries are unaffected." : ""}
             </span>
           </AlertDialogDescription>

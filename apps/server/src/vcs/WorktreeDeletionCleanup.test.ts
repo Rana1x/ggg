@@ -270,3 +270,58 @@ it.effect("resumes stored deletion events from the last consumed sequence after 
     }).pipe(Effect.provide(layer));
   }),
 );
+
+it.effect("retries the initial sequence lookup instead of replaying history", () =>
+  Effect.gen(function* () {
+    const sequenceAttempts = yield* Ref.make(0);
+    const requestedAfterSequences = yield* Ref.make<ReadonlyArray<number>>([]);
+    const observedPath = yield* Deferred.make<string>();
+    const pruned: string[] = [];
+    const prune = (path: string) =>
+      Effect.sync(() => pruned.push(path)).pipe(
+        Effect.andThen(Deferred.succeed(observedPath, path)),
+        Effect.as(true),
+      );
+    const eventSource: TestEventSource = {
+      latestSequence: Ref.getAndUpdate(sequenceAttempts, (count) => count + 1).pipe(
+        Effect.flatMap((attempt) =>
+          attempt === 0
+            ? Effect.fail(
+                new EventSink.EventSinkStreamError({
+                  afterSequence: 0,
+                  cause: "simulated lookup failure",
+                }),
+              )
+            : Effect.succeed(2),
+        ),
+      ),
+      streamStoredEventsFrom: (afterSequence) =>
+        Stream.unwrap(
+          Ref.update(requestedAfterSequences, (current) => [...current, afterSequence]).pipe(
+            Effect.as(
+              Stream.fromIterable([
+                storedDeletionEvent(1, "/worktrees/stale"),
+                storedDeletionEvent(2, "/worktrees/stale-2"),
+                storedDeletionEvent(3, "/worktrees/fresh"),
+              ]).pipe(Stream.filter((stored) => stored.sequence > afterSequence)),
+            ),
+          ),
+        ),
+    };
+    const layer = makeLayer(prune, {
+      deleteOrphanedImmediately: true,
+      eventSource,
+    });
+
+    yield* Effect.gen(function* () {
+      const cleanup = yield* WorktreeDeletionCleanup.WorktreeDeletionCleanup;
+      yield* cleanup.start();
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* Deferred.await(observedPath), "/worktrees/fresh");
+      yield* cleanup.drain;
+      assert.equal(yield* Ref.get(sequenceAttempts), 2);
+      assert.deepEqual(yield* Ref.get(requestedAfterSequences), [2]);
+      assert.deepEqual(pruned, ["/worktrees/fresh"]);
+    }).pipe(Effect.provide(layer));
+  }),
+);

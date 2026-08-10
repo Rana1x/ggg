@@ -91,12 +91,15 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((current) =>
           current === null
             ? events.latestSequence().pipe(
+                // Re-fail instead of defaulting to 0: a zero high-water mark would
+                // replay every historical thread.deleted event against the current
+                // policy. The stream-level retry below re-runs this lookup.
                 Effect.catchCauseIf(
                   (cause) => !Cause.hasInterruptsOnly(cause),
                   (cause) =>
                     Effect.logWarning("worktree.deletion-cleanup.initial-sequence-failed", {
                       cause,
-                    }).pipe(Effect.as(0)),
+                    }).pipe(Effect.andThen(Effect.failCause(cause))),
                 ),
                 Effect.tap((sequence) => Ref.set(lastSequence, sequence)),
               )
