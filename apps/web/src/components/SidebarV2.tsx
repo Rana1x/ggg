@@ -92,7 +92,11 @@ import { useMarkThreadUnread, useThreadActions } from "../hooks/useThreadActions
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { openCommandPalette } from "../commandPaletteBus";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
-import { useClientSettings, useUpdateClientSettings } from "../hooks/useSettings";
+import {
+  useClientSettings,
+  usePrimarySettings,
+  useUpdateClientSettings,
+} from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
@@ -153,6 +157,15 @@ import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../pr
 import { primaryServerProvidersAtom } from "../state/server";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "./ui/alert-dialog";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -180,6 +193,10 @@ const PROJECT_GROUPING_MODE_LABELS: Record<SidebarProjectGroupingMode, string> =
   repository: "Group by repository",
   repository_path: "Group by repository path",
   separate: "Keep separate",
+};
+type ProjectRemovalCandidate = {
+  readonly projectGroup: SidebarProjectSnapshot;
+  readonly members: readonly SidebarProjectGroupMember[];
 };
 const SIDEBAR_V2_TOP_STATUS = {
   approval: {
@@ -1204,6 +1221,65 @@ const SidebarV2SearchResultRow = memo(function SidebarV2SearchResultRow(props: {
   );
 });
 
+function ProjectRemovalConfirmation({
+  candidate,
+  threadCount,
+  onOpenChange,
+  onConfirm,
+}: {
+  readonly candidate: ProjectRemovalCandidate | null;
+  readonly threadCount: number;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onConfirm: () => void;
+}) {
+  const members = candidate?.members ?? [];
+  const projectGroup = candidate?.projectGroup ?? null;
+  const singleMember = members.length === 1 ? members[0]! : null;
+  const targetLabel = singleMember?.title ?? projectGroup?.displayName ?? "this project";
+  const isWholeGroup =
+    projectGroup !== null && members.length === projectGroup.memberProjects.length;
+  const deleteOrphanedImmediately = usePrimarySettings(
+    (settings) => settings.worktrees.deleteOrphanedImmediately,
+  );
+  const removesOrphanedWorktrees = deleteOrphanedImmediately && threadCount > 0;
+
+  return (
+    <AlertDialog open={candidate !== null} onOpenChange={onOpenChange}>
+      <AlertDialogPopup>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Remove {targetLabel}?</AlertDialogTitle>
+          <AlertDialogDescription className="space-y-2">
+            <span className="block">
+              {threadCount > 0
+                ? `This removes the project from T3 Code and permanently deletes its ${threadCount} thread${threadCount === 1 ? "" : "s"}.`
+                : members.length > 1
+                  ? `This removes ${members.length} grouped project entries from T3 Code.`
+                  : "This removes the project from T3 Code."}
+            </span>
+            {singleMember ? (
+              <span className="block truncate font-mono text-xs" title={singleMember.workspaceRoot}>
+                {singleMember.workspaceRoot}
+              </span>
+            ) : null}
+            <span className="block">
+              {removesOrphanedWorktrees
+                ? "Files on disk and Git branches are not deleted. Worktrees left without threads are removed."
+                : "Files on disk, Git branches, and worktrees are not deleted."}
+              {!isWholeGroup ? " Other grouped project entries are unaffected." : ""}
+            </span>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+          <Button variant="destructive" onClick={onConfirm}>
+            {members.length > 1 ? "Remove all entries" : "Remove project"}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogPopup>
+    </AlertDialog>
+  );
+}
+
 export default function SidebarV2() {
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
@@ -1276,6 +1352,8 @@ export default function SidebarV2() {
   const [projectActionsTarget, setProjectActionsTarget] = useState<SidebarProjectSnapshot | null>(
     null,
   );
+  const [projectRemovalCandidate, setProjectRemovalCandidate] =
+    useState<ProjectRemovalCandidate | null>(null);
   const [projectScopeMenuOpen, setProjectScopeMenuOpen] = useState(false);
   const newThreadContext = useHandleNewThread();
   const openAddProjectCommandPalette = useCallback(
@@ -1444,55 +1522,12 @@ export default function SidebarV2() {
     clearSelection();
   }, [clearSelection, projectScopeKey]);
 
-  const handleRemoveProjectMembers = useCallback(
-    async (projectGroup: SidebarProjectSnapshot, members: readonly SidebarProjectGroupMember[]) => {
-      const api = readLocalApi();
-      if (!api) return;
-
+  const removeProjectMembers = useCallback(
+    async (members: readonly SidebarProjectGroupMember[]) => {
       const memberKeys = new Set(members.map((member) => `${member.environmentId}:${member.id}`));
       const projectThreads = threads.filter((thread) =>
         memberKeys.has(`${thread.environmentId}:${thread.projectId}`),
       );
-      const isWholeGroup = members.length === projectGroup.memberProjects.length;
-      const singleMember = members.length === 1 ? members[0]! : null;
-      const targetLabel = singleMember?.title ?? projectGroup.displayName;
-      const confirmed = await settlePromise(() =>
-        api.dialogs.confirm(
-          projectThreads.length > 0
-            ? [
-                `Remove project "${targetLabel}" and delete its ${projectThreads.length} thread${projectThreads.length === 1 ? "" : "s"}?`,
-                ...(singleMember
-                  ? [
-                      `Path: ${singleMember.workspaceRoot}`,
-                      ...(singleMember.environmentLabel
-                        ? [`Environment: ${singleMember.environmentLabel}`]
-                        : []),
-                    ]
-                  : [`This removes ${members.length} grouped project entries.`]),
-                "This permanently clears conversation history for those threads.",
-                isWholeGroup
-                  ? "This removes only the project entries, not the files on disk."
-                  : "Other entries in this grouped project are unaffected.",
-                "This action cannot be undone.",
-              ].join("\n")
-            : [
-                `Remove project "${targetLabel}"?`,
-                ...(singleMember
-                  ? [
-                      `Path: ${singleMember.workspaceRoot}`,
-                      ...(singleMember.environmentLabel
-                        ? [`Environment: ${singleMember.environmentLabel}`]
-                        : []),
-                    ]
-                  : [`This removes ${members.length} grouped project entries.`]),
-                isWholeGroup
-                  ? "This removes only the project entries, not the files on disk."
-                  : "Other entries in this grouped project are unaffected.",
-              ].join("\n"),
-        ),
-      );
-      if (confirmed._tag === "Failure" || !confirmed.value) return;
-
       const draftStore = useComposerDraftStore.getState();
       let shouldNavigate = false;
       for (const project of members) {
@@ -1545,6 +1580,27 @@ export default function SidebarV2() {
     },
     [deleteProject, router, threads],
   );
+
+  const handleRemoveProjectMembers = useCallback(
+    (projectGroup: SidebarProjectSnapshot, members: readonly SidebarProjectGroupMember[]) => {
+      setProjectRemovalCandidate({ projectGroup, members: [...members] });
+    },
+    [],
+  );
+  const projectRemovalThreadCount = useMemo(() => {
+    if (projectRemovalCandidate === null) return 0;
+    const memberKeys = new Set(
+      projectRemovalCandidate.members.map((member) => `${member.environmentId}:${member.id}`),
+    );
+    return threads.filter((thread) => memberKeys.has(`${thread.environmentId}:${thread.projectId}`))
+      .length;
+  }, [projectRemovalCandidate, threads]);
+  const handleConfirmProjectRemoval = useCallback(() => {
+    if (projectRemovalCandidate === null) return;
+    const members = projectRemovalCandidate.members;
+    setProjectRemovalCandidate(null);
+    void removeProjectMembers(members);
+  }, [projectRemovalCandidate, removeProjectMembers]);
 
   const renameProjectMember = useCallback(
     async (member: SidebarProjectGroupMember, nextTitle: string) => {
@@ -3340,6 +3396,14 @@ export default function SidebarV2() {
           </DialogFooter>
         </DialogPopup>
       </Dialog>
+      <ProjectRemovalConfirmation
+        candidate={projectRemovalCandidate}
+        threadCount={projectRemovalThreadCount}
+        onOpenChange={(open) => {
+          if (!open) setProjectRemovalCandidate(null);
+        }}
+        onConfirm={handleConfirmProjectRemoval}
+      />
       <SidebarChromeFooter />
     </>
   );
