@@ -1781,32 +1781,45 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
     func sourceControlStatus(threadID: String) async throws -> FeatureSourceControlStatus {
         let route = try threadRoute(for: threadID)
         let context = try workspaceContext(route: route)
-        let events = await route.client.vcsStatusEvents(cwd: context.cwd)
-        var latestLocal: VCSLocalStatus?
-
-        for try await event in events {
-            switch event {
-            case let .snapshot(local, remote):
-                if let remote {
-                    return NativeWorkspaceMapper.sourceControl(local: local, remote: remote)
+        return try await withThrowingTaskGroup(of: FeatureSourceControlStatus?.self) { group in
+            group.addTask {
+                let events = await route.client.vcsStatusEvents(cwd: context.cwd)
+                for try await event in events {
+                    switch event {
+                    case let .snapshot(local, remote):
+                        return NativeWorkspaceMapper.sourceControl(local: local, remote: remote)
+                    case let .localUpdated(local):
+                        return NativeWorkspaceMapper.sourceControl(local: local, remote: nil)
+                    case .remoteUpdated:
+                        continue
+                    }
                 }
-                if !local.isRepo || !local.hasPrimaryRemote {
-                    return NativeWorkspaceMapper.sourceControl(local: local, remote: nil)
-                }
-                latestLocal = local
-            case let .localUpdated(local):
-                if !local.isRepo || !local.hasPrimaryRemote {
-                    return NativeWorkspaceMapper.sourceControl(local: local, remote: nil)
-                }
-                latestLocal = local
-            case let .remoteUpdated(remote):
-                guard let latestLocal else { continue }
-                return NativeWorkspaceMapper.sourceControl(local: latestLocal, remote: remote)
+                return nil
             }
-        }
+            group.addTask {
+                try await Task.sleep(for: .seconds(2))
+                return nil
+            }
 
-        throw RPCError.protocolViolation(
-            "The source-control status stream ended before returning a snapshot."
+            while let result = try await group.next() {
+                if let result {
+                    group.cancelAll()
+                    return result
+                }
+                group.cancelAll()
+                break
+            }
+            throw RPCError.protocolViolation(
+                "Timed out waiting for cached source-control status."
+            )
+        }
+    }
+
+    func refreshSourceControlStatus(threadID: String) async throws -> FeatureSourceControlStatus {
+        let route = try threadRoute(for: threadID)
+        let context = try workspaceContext(route: route)
+        return NativeWorkspaceMapper.sourceControl(
+            try await route.client.refreshVCSStatus(cwd: context.cwd)
         )
     }
 

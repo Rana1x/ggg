@@ -4,6 +4,31 @@ import Testing
 @Suite("Thread tool state")
 struct FeatureToolStateTests {
     @Test
+    func mapsCachedSourceControlSnapshotWithoutRemoteStatus() {
+        let local = VCSLocalStatus(
+            isRepo: true,
+            sourceControlProvider: nil,
+            hasPrimaryRemote: true,
+            isDefaultRef: false,
+            refName: "feature/cached-status",
+            hasWorkingTreeChanges: true,
+            workingTree: VCSWorkingTree(
+                files: [VCSWorkingTreeFile(path: "App.swift", insertions: 2, deletions: 1)],
+                insertions: 2,
+                deletions: 1
+            )
+        )
+
+        let status = NativeWorkspaceMapper.sourceControl(local: local, remote: nil)
+
+        #expect(status.isRepository)
+        #expect(status.branch == "feature/cached-status")
+        #expect(status.aheadCount == 0)
+        #expect(status.behindCount == 0)
+        #expect(status.files.map(\.path) == ["App.swift"])
+    }
+
+    @Test
     func fileFilteringKeepsDirectoriesFirstAndHonorsHiddenFiles() {
         let entries = [
             FeatureFileEntry(path: "z.swift", name: "z.swift", kind: .file),
