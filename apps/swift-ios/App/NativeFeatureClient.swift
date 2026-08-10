@@ -1781,16 +1781,14 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
     func sourceControlStatus(threadID: String) async throws -> FeatureSourceControlStatus {
         let route = try threadRoute(for: threadID)
         let context = try workspaceContext(route: route)
-        return try await withThrowingTaskGroup(of: FeatureSourceControlStatus?.self) { group in
+        let cached = try await withThrowingTaskGroup(of: FeatureSourceControlStatus?.self) { group in
             group.addTask {
                 let events = await route.client.vcsStatusEvents(cwd: context.cwd)
                 for try await event in events {
                     switch event {
                     case let .snapshot(local, remote):
                         return NativeWorkspaceMapper.sourceControl(local: local, remote: remote)
-                    case let .localUpdated(local):
-                        return NativeWorkspaceMapper.sourceControl(local: local, remote: nil)
-                    case .remoteUpdated:
+                    case .localUpdated, .remoteUpdated:
                         continue
                     }
                 }
@@ -1801,18 +1799,17 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
                 return nil
             }
 
-            while let result = try await group.next() {
-                if let result {
-                    group.cancelAll()
-                    return result
-                }
+            if let result = try await group.next() {
                 group.cancelAll()
-                break
+                return result
             }
-            throw RPCError.protocolViolation(
-                "Timed out waiting for cached source-control status."
-            )
+            group.cancelAll()
+            return nil
         }
+        if let cached { return cached }
+        return NativeWorkspaceMapper.sourceControl(
+            try await route.client.refreshVCSStatus(cwd: context.cwd)
+        )
     }
 
     func refreshSourceControlStatus(threadID: String) async throws -> FeatureSourceControlStatus {
