@@ -569,7 +569,11 @@ function WorktreeRetentionSelect({
       onValueChange={(nextValue) => onChange(nextValue === "never" ? null : Number(nextValue))}
     >
       <SelectTrigger className={className} aria-label="Automatic worktree cleanup">
-        <SelectValue>{pruneAfterDays === null ? "Never" : `${pruneAfterDays} days`}</SelectValue>
+        <SelectValue>
+          {pruneAfterDays === null
+            ? "Never"
+            : `${pruneAfterDays} ${pruneAfterDays === 1 ? "day" : "days"}`}
+        </SelectValue>
       </SelectTrigger>
       <SelectPopup align="end" alignItemWithTrigger={false}>
         <SelectItem hideIndicator value="never">
@@ -937,7 +941,15 @@ function WorktreeManagementSection() {
     if (revision === undefined || observedInventoryRevision.current === revision) return;
     observedInventoryRevision.current = revision;
     inventory.refresh();
-  }, [inventory.refresh, inventoryChanges.data?.revision]);
+  }, [environmentId, inventory.refresh, inventoryChanges.data?.revision]);
+
+  // Revisions are per-environment, and a stale candidate would prune the same
+  // path against whichever environment became primary in the meantime.
+  useEffect(() => {
+    observedInventoryRevision.current = null;
+    setPruneCandidate(null);
+    setPruneDialogOpen(false);
+  }, [environmentId]);
 
   const handlePrune = (worktree: WorktreeInfo) => {
     if (!worktree.safeToPrune || environmentId === null || pendingPath !== null) return;
