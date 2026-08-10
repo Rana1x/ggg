@@ -67,7 +67,7 @@ enum NativeWorkspaceMapper {
     }
 
     static func sourceControl(_ status: VCSStatus) -> FeatureSourceControlStatus {
-        FeatureSourceControlStatus(
+        return FeatureSourceControlStatus(
             isRepository: status.isRepo,
             branch: status.refName,
             aheadCount: status.aheadCount,
@@ -80,6 +80,34 @@ enum NativeWorkspaceMapper {
                 )
             },
             pullRequest: status.pr.map {
+                FeaturePullRequest(
+                    number: $0.number,
+                    title: $0.title,
+                    state: $0.state,
+                    url: URL(string: $0.url)
+                )
+            }
+        )
+    }
+
+    static func sourceControl(
+        local: VCSLocalStatus,
+        remote: VCSRemoteStatus?
+    ) -> FeatureSourceControlStatus? {
+        guard !local.hasPrimaryRemote || remote != nil else { return nil }
+        return FeatureSourceControlStatus(
+            isRepository: local.isRepo,
+            branch: local.refName,
+            aheadCount: remote?.aheadCount ?? 0,
+            behindCount: remote?.behindCount ?? 0,
+            files: local.workingTree.files.map {
+                FeatureSourceControlFile(
+                    path: $0.path,
+                    state: .modified,
+                    isStaged: false
+                )
+            },
+            pullRequest: remote?.pr.map {
                 FeaturePullRequest(
                     number: $0.number,
                     title: $0.title,
@@ -340,5 +368,25 @@ enum NativeWorkspaceMapper {
                 .first
                 ?? ""
         )
+    }
+}
+
+struct NativeSourceControlStatusAccumulator {
+    private var local: VCSLocalStatus?
+    private var remote: VCSRemoteStatus?
+
+    mutating func consume(_ event: VCSStatusEvent) -> FeatureSourceControlStatus? {
+        switch event {
+        case let .snapshot(local, remote):
+            self.local = local
+            self.remote = remote
+        case let .localUpdated(local):
+            self.local = local
+        case let .remoteUpdated(remote):
+            self.remote = remote
+        }
+
+        guard let local else { return nil }
+        return NativeWorkspaceMapper.sourceControl(local: local, remote: remote)
     }
 }
