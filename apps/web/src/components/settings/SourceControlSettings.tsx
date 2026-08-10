@@ -1,6 +1,5 @@
 import {
   ChevronDownIcon,
-  CircleAlertIcon,
   GitBranchIcon,
   GitPullRequestIcon,
   InfoIcon,
@@ -57,6 +56,7 @@ import {
   EmptyTitle,
 } from "../ui/empty";
 import { Skeleton } from "../ui/skeleton";
+import { Spinner } from "../ui/spinner";
 import {
   NumberField,
   NumberFieldDecrement,
@@ -78,7 +78,13 @@ import {
 } from "../Icons";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SourceControlWritingSettingsSection } from "./SourceControlWritingSettings";
-import { SettingResetButton, SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import {
+  SettingResetButton,
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSection,
+  useRelativeTimeTick,
+} from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 
 const EMPTY_DISCOVERY_RESULT: SourceControlDiscoveryResult = {
@@ -531,88 +537,10 @@ function EmptySourceControlDiscovery({
   );
 }
 
-type WorktreeSurfaceProps = {
+type WorktreeManagementViewProps = {
   readonly worktrees: ReadonlyArray<WorktreeInfo>;
   readonly onPrune: (worktree: WorktreeInfo) => void;
   readonly pendingPath: string | null;
-};
-
-function worktreeBlockerLabel(blocker: WorktreeInfo["pruneBlockers"][number]): string {
-  switch (blocker) {
-    case "active_thread":
-      return "Active thread";
-    case "dirty":
-      return "Uncommitted changes";
-    case "unpushed":
-      return "Unpushed commits";
-    case "status_unavailable":
-      return "Status unavailable";
-  }
-}
-
-function WorktreeStatus({ worktree }: { readonly worktree: WorktreeInfo }) {
-  return (
-    <span
-      className={cn(
-        "text-xs",
-        worktree.safeToPrune ? "text-muted-foreground" : "text-warning-foreground",
-      )}
-    >
-      {worktree.safeToPrune
-        ? worktree.orphaned
-          ? "Orphaned"
-          : "Safe to prune"
-        : worktree.pruneBlockers[0] === undefined
-          ? "Needs attention"
-          : worktreeBlockerLabel(worktree.pruneBlockers[0])}
-    </span>
-  );
-}
-
-function WorktreeAction({
-  worktree,
-  onPrune,
-  pendingPath,
-}: {
-  readonly worktree: WorktreeInfo;
-  readonly onPrune: (worktree: WorktreeInfo) => void;
-  readonly pendingPath: string | null;
-}) {
-  if (!worktree.safeToPrune) return null;
-  const isPending = pendingPath === worktree.path;
-  return (
-    <Button
-      size="xs"
-      variant="ghost"
-      className="text-muted-foreground hover:text-destructive"
-      onClick={() => onPrune(worktree)}
-      disabled={pendingPath !== null}
-      aria-label={`Prune ${worktree.branch ?? worktree.path}`}
-    >
-      <Trash2Icon className={cn("size-3.5", isPending && "animate-pulse")} />
-      {isPending ? "Pruning" : "Prune"}
-    </Button>
-  );
-}
-
-function WorktreeEmptyState({ title = "No managed worktrees" }: { readonly title?: string }) {
-  return (
-    <Empty className="min-h-48 rounded-xl border border-dashed border-border/70 bg-muted/10">
-      <EmptyMedia variant="icon">
-        <GitBranchIcon />
-      </EmptyMedia>
-      <EmptyHeader>
-        <EmptyTitle>{title}</EmptyTitle>
-        <EmptyDescription>
-          Worktrees created for threads will appear here. Safe cleanup keeps branches and checkpoint
-          history intact.
-        </EmptyDescription>
-      </EmptyHeader>
-    </Empty>
-  );
-}
-
-type WorktreeCardGridProps = WorktreeSurfaceProps & {
   readonly inventoryError: string | null;
   readonly isPending: boolean;
   readonly pruneAfterDays: number | null;
@@ -657,214 +585,289 @@ function WorktreeRetentionSelect({
   );
 }
 
-function WorktreeInventoryError({ error }: { readonly error: string | null }) {
-  if (error === null) return null;
-  return (
-    <div className="flex items-start gap-2 text-xs leading-5 text-destructive">
-      <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-      <span>{error}</span>
-    </div>
-  );
-}
-
-function WorktreeLoadingRows() {
-  return (
-    <div className="space-y-2">
-      <Skeleton className="h-16 rounded-xl" />
-      <Skeleton className="h-16 rounded-xl" />
-    </div>
-  );
-}
-
-function WorktreePolicyReset({
-  visible,
-  label,
-  onClick,
-}: {
-  readonly visible: boolean;
-  readonly label: string;
-  readonly onClick: () => void;
-}) {
-  return visible ? <SettingResetButton label={label} onClick={onClick} /> : null;
-}
-
-function WorktreeInlinePolicy({ props }: { readonly props: WorktreeCardGridProps }) {
-  return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-5">
-      <div className="flex items-center justify-between gap-3 sm:justify-start">
-        <span className="flex items-center gap-1 text-xs text-muted-foreground">
-          Auto-remove after
-          <WorktreePolicyReset
-            visible={props.canResetPruneAfterDays}
-            label="automatic worktree cleanup"
-            onClick={props.onResetPruneAfterDays}
-          />
-        </span>
-        <WorktreeRetentionSelect
-          pruneAfterDays={props.pruneAfterDays}
-          onChange={props.onPruneAfterDaysChange}
-          className="w-28"
-        />
-      </div>
-      <div className="flex items-center justify-between gap-3 sm:justify-start">
-        <span className="flex items-center gap-1 text-xs text-muted-foreground">
-          Remove unlinked
-          <WorktreePolicyReset
-            visible={props.canResetDeleteOrphaned}
-            label="orphaned worktree cleanup"
-            onClick={props.onResetDeleteOrphaned}
-          />
-        </span>
-        <Switch
-          checked={props.deleteOrphanedImmediately}
-          onCheckedChange={(checked) => props.onDeleteOrphanedImmediatelyChange(Boolean(checked))}
-          aria-label="Delete orphaned worktrees immediately"
-        />
-      </div>
-    </div>
-  );
-}
-
 type WorktreeRowProps = {
   readonly worktree: WorktreeInfo;
   readonly onPrune: (worktree: WorktreeInfo) => void;
   readonly pendingPath: string | null;
 };
 
-function WorktreeBranch({ worktree }: { readonly worktree: WorktreeInfo }) {
+/** Rich, count-aware labels for every prune blocker (not just the first). */
+function worktreeBlockerDetails(worktree: WorktreeInfo): ReadonlyArray<string> {
+  return worktree.pruneBlockers.map((blocker) => {
+    switch (blocker) {
+      case "active_thread": {
+        const activeThreads = worktree.threads.filter((thread) => thread.status === "active");
+        return activeThreads.length > 1
+          ? `${activeThreads.length} active threads`
+          : "Active thread";
+      }
+      case "dirty":
+        return worktree.dirtyFileCount !== null && worktree.dirtyFileCount > 0
+          ? `${worktree.dirtyFileCount} changed file${worktree.dirtyFileCount === 1 ? "" : "s"}`
+          : "Uncommitted changes";
+      case "unpushed":
+        return worktree.aheadOfUpstreamCount !== null && worktree.aheadOfUpstreamCount > 0
+          ? `${worktree.aheadOfUpstreamCount} unpushed commit${worktree.aheadOfUpstreamCount === 1 ? "" : "s"}`
+          : "Unpushed commits";
+      case "status_unavailable":
+        return "Status unavailable";
+    }
+  });
+}
+
+function WorktreeSyncCounters({ worktree }: { readonly worktree: WorktreeInfo }) {
+  if (worktree.upstreamGone) {
+    return <span className="shrink-0">upstream gone</span>;
+  }
+  const ahead = worktree.aheadOfUpstreamCount;
+  const behind = worktree.behindUpstreamCount;
+  if ((ahead === null || ahead === 0) && (behind === null || behind === 0)) return null;
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
-      <span className="truncate text-sm font-medium">{worktree.branch ?? "Detached HEAD"}</span>
+    <span className="shrink-0 tabular-nums">
+      {ahead !== null && ahead > 0 ? `${ahead} ahead` : null}
+      {ahead !== null && ahead > 0 && behind !== null && behind > 0 ? ", " : null}
+      {behind !== null && behind > 0 ? `${behind} behind` : null}
+    </span>
+  );
+}
+
+function WorktreeRichMetadata({ worktree }: { readonly worktree: WorktreeInfo }) {
+  const parts: ReadonlyArray<{ key: string; node: ReactNode }> = [
+    {
+      key: "project",
+      node: (
+        <span className="min-w-0 max-w-full truncate" title={worktree.path}>
+          {worktree.projectTitle}
+        </span>
+      ),
+    },
+    ...(worktree.lastActivityAt
+      ? [
+          {
+            key: "activity",
+            node: (
+              <span className="shrink-0">
+                Used {formatRelativeTimeLabel(worktree.lastActivityAt)}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    ...(worktree.threads.length > 0
+      ? [
+          {
+            key: "threads",
+            node: (
+              <span className="shrink-0 tabular-nums">
+                {worktree.threads.length} thread{worktree.threads.length === 1 ? "" : "s"}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    ...(worktree.upstreamGone || worktree.aheadOfUpstreamCount || worktree.behindUpstreamCount
+      ? [{ key: "sync", node: <WorktreeSyncCounters worktree={worktree} /> }]
+      : []),
+  ];
+  return (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
+      {parts.map((part, index) => (
+        <span key={part.key} className="flex min-w-0 items-center gap-x-1.5">
+          {index > 0 ? <span aria-hidden>·</span> : null}
+          {part.node}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** House inline error strip. */
+function WorktreeErrorStrip({ error }: { readonly error: string | null }) {
+  if (error === null) return null;
+  return (
+    <div
+      role="alert"
+      className="mx-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive sm:mx-4"
+    >
+      <span className="font-medium">Couldn't load worktrees.</span>{" "}
+      <span className="text-destructive/90">{error}</span>
     </div>
   );
 }
 
-function WorktreeMetadata({ worktree }: { readonly worktree: WorktreeInfo }) {
+/** House pending strip: spinner + live label, no skeletons. */
+function WorktreePendingStrip({ label }: { readonly label: string }) {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground">
-      <span className="min-w-0 max-w-full truncate" title={worktree.path}>
-        {worktree.projectTitle}
-      </span>
-      {worktree.lastActivityAt ? (
-        <>
-          <span aria-hidden="true">·</span>
-          <span>Used {formatRelativeTimeLabel(worktree.lastActivityAt)}</span>
-        </>
-      ) : null}
-      {worktree.threads.length > 0 ? (
-        <>
-          <span aria-hidden="true">·</span>
-          <span>
-            {worktree.threads.length} thread{worktree.threads.length === 1 ? "" : "s"}
-          </span>
-        </>
-      ) : null}
+    <div
+      role="status"
+      aria-live="polite"
+      className="mx-3 flex items-center gap-2 rounded-md border border-input bg-muted/40 px-3 py-2 text-xs text-muted-foreground sm:mx-4 dark:border-transparent dark:bg-white/[0.035]"
+    >
+      <Spinner className="size-3.5" aria-hidden />
+      {label}
     </div>
   );
 }
 
-function WorktreeRemovalState({ worktree }: { readonly worktree: WorktreeInfo }) {
-  return worktree.safeToPrune ? (
-    <span className="text-xs text-muted-foreground">Safe to remove</span>
-  ) : (
-    <WorktreeStatus worktree={worktree} />
-  );
-}
-
-function WorktreeCard({ worktree, onPrune, pendingPath }: WorktreeRowProps) {
+/** Settings-list empty medallion (matches Scheduled Tasks). */
+function WorktreeEmptyMedallion() {
   return (
-    <div className="flex min-h-28 flex-col rounded-xl border border-border/60 bg-card/25 p-3">
-      <WorktreeBranch worktree={worktree} />
-      <div className="mt-1 pl-5.5">
-        <WorktreeMetadata worktree={worktree} />
+    <div className="flex flex-col items-center gap-3 px-5 py-12 text-center">
+      <div className="grid size-10 place-items-center rounded-full border border-border/70 bg-muted/40 text-muted-foreground">
+        <GitBranchIcon className="size-4.5" />
       </div>
-      <div className="mt-auto flex items-end justify-between gap-3 pt-4">
-        <WorktreeRemovalState worktree={worktree} />
-        <WorktreeAction worktree={worktree} onPrune={onPrune} pendingPath={pendingPath} />
+      <div className="space-y-1">
+        <p className="text-sm font-medium text-foreground">No worktrees yet</p>
+        <p className="mx-auto max-w-xs text-xs text-muted-foreground">
+          Worktrees created for threads show up here.
+        </p>
       </div>
     </div>
   );
 }
 
-function WorktreeCardGroup({
-  title,
-  description,
-  worktrees,
-  onPrune,
-  pendingPath,
-}: WorktreeSurfaceProps & {
-  readonly title: string;
-  readonly description: string;
-}) {
+function WorktreeRemoveButton({ worktree, onPrune, pendingPath }: WorktreeRowProps) {
+  if (!worktree.safeToPrune) return null;
   return (
-    <div className="space-y-2">
-      <div className="flex flex-col gap-0.5 px-1 sm:flex-row sm:items-baseline sm:justify-between">
-        <h4 className="text-sm font-medium">
-          {title} · {worktrees.length}
-        </h4>
-        <p className="text-[11px] text-muted-foreground">{description}</p>
-      </div>
-      {worktrees.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border/60 px-4 py-8 text-center text-xs text-muted-foreground">
-          Nothing here
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            className="size-6 rounded-sm p-0 text-muted-foreground hover:text-destructive"
+            onClick={() => onPrune(worktree)}
+            disabled={pendingPath !== null}
+            aria-label={`Remove worktree ${worktree.branch ?? worktree.path}`}
+          >
+            <Trash2Icon className="size-3.5" />
+          </Button>
+        }
+      />
+      <TooltipPopup side="top">Remove worktree</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+/** Policy controls as canonical settings rows. */
+function WorktreePolicyRows(props: WorktreeManagementViewProps) {
+  return (
+    <>
+      <SettingsRow
+        title="Auto-remove after"
+        description="Worktrees with no activity for this long are removed automatically. Active threads, local changes, or unpushed commits block removal."
+        resetAction={
+          props.canResetPruneAfterDays ? (
+            <SettingResetButton
+              label="automatic worktree cleanup"
+              onClick={props.onResetPruneAfterDays}
+            />
+          ) : undefined
+        }
+        control={
+          <WorktreeRetentionSelect
+            pruneAfterDays={props.pruneAfterDays}
+            onChange={props.onPruneAfterDaysChange}
+          />
+        }
+      />
+      <SettingsRow
+        title="Remove unlinked immediately"
+        description="Removes a worktree as soon as its last thread is deleted."
+        resetAction={
+          props.canResetDeleteOrphaned ? (
+            <SettingResetButton
+              label="orphaned worktree cleanup"
+              onClick={props.onResetDeleteOrphaned}
+            />
+          ) : undefined
+        }
+        control={
+          <div className="flex justify-end">
+            <Switch
+              checked={props.deleteOrphanedImmediately}
+              onCheckedChange={(checked) =>
+                props.onDeleteOrphanedImmediatelyChange(Boolean(checked))
+              }
+              aria-label="Delete orphaned worktrees immediately"
+            />
+          </div>
+        }
+      />
+    </>
+  );
+}
+
+/** Divided ledger with semantic badges. */
+function WorktreeLedgerRow({ worktree, onPrune, pendingPath }: WorktreeRowProps) {
+  const isPending = pendingPath === worktree.path;
+  return (
+    <div className="px-3 py-3 transition-colors hover:bg-muted/20 sm:px-4">
+      <div className="flex min-w-0 items-center gap-3">
+        <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="truncate text-sm font-medium tracking-[-0.005em] text-foreground">
+              {worktree.branch ?? "Detached HEAD"}
+            </span>
+            {worktree.safeToPrune ? (
+              <Badge variant="success" size="sm">
+                Safe to remove
+              </Badge>
+            ) : (
+              worktreeBlockerDetails(worktree).map((detail) => (
+                <Badge key={detail} variant="warning" size="sm">
+                  {detail}
+                </Badge>
+              ))
+            )}
+          </div>
+          <WorktreeRichMetadata worktree={worktree} />
         </div>
+        {isPending ? null : (
+          <WorktreeRemoveButton worktree={worktree} onPrune={onPrune} pendingPath={pendingPath} />
+        )}
+      </div>
+      {isPending ? (
+        <div className="pt-2">
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2 rounded-md border border-input bg-muted/40 px-3 py-2 text-xs text-muted-foreground dark:border-transparent dark:bg-white/[0.035]"
+          >
+            <Spinner className="size-3.5" aria-hidden />
+            Removing worktree...
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function WorktreeLedgerView(props: WorktreeManagementViewProps) {
+  useRelativeTimeTick(30_000);
+  const ordered = [...props.worktrees].sort(
+    (a, b) => Number(a.safeToPrune) - Number(b.safeToPrune),
+  );
+  return (
+    <div className="space-y-1">
+      <WorktreePolicyRows {...props} />
+      <WorktreeErrorStrip error={props.inventoryError} />
+      {props.isPending ? (
+        <WorktreePendingStrip label="Reading worktrees..." />
+      ) : ordered.length === 0 ? (
+        <WorktreeEmptyMedallion />
       ) : (
-        <div className="grid gap-2 sm:grid-cols-2">
-          {worktrees.map((worktree) => (
-            <WorktreeCard
+        <div className="mx-3 divide-y divide-border/60 sm:mx-4">
+          {ordered.map((worktree) => (
+            <WorktreeLedgerRow
               key={worktree.path}
               worktree={worktree}
-              onPrune={onPrune}
-              pendingPath={pendingPath}
+              onPrune={props.onPrune}
+              pendingPath={props.pendingPath}
             />
           ))}
         </div>
-      )}
-    </div>
-  );
-}
-
-function WorktreeLedgerGroups({ worktrees, onPrune, pendingPath }: WorktreeSurfaceProps) {
-  const removable = worktrees.filter((worktree) => worktree.safeToPrune);
-  const blocked = worktrees.filter((worktree) => !worktree.safeToPrune);
-
-  return (
-    <div className="space-y-3">
-      <WorktreeCardGroup
-        title="Needs attention"
-        description="Active threads, local changes, or unpushed commits."
-        worktrees={blocked}
-        onPrune={onPrune}
-        pendingPath={pendingPath}
-      />
-      <WorktreeCardGroup
-        title="Safe to remove"
-        description="No active threads or local work."
-        worktrees={removable}
-        onPrune={onPrune}
-        pendingPath={pendingPath}
-      />
-    </div>
-  );
-}
-
-function WorktreeCardGrid(props: WorktreeCardGridProps) {
-  return (
-    <div className="mx-3 space-y-4 sm:mx-4">
-      <div className="flex flex-col gap-3 px-1 sm:flex-row sm:items-center sm:justify-between">
-        <p className="max-w-sm text-xs text-muted-foreground">
-          T3 Code only removes worktrees without active threads, local changes, or unpushed commits.
-        </p>
-        <WorktreeInlinePolicy props={props} />
-      </div>
-      <WorktreeInventoryError error={props.inventoryError} />
-      {props.isPending ? (
-        <WorktreeLoadingRows />
-      ) : props.worktrees.length === 0 ? (
-        <WorktreeEmptyState />
-      ) : (
-        <WorktreeLedgerGroups {...props} />
       )}
     </div>
   );
@@ -961,7 +964,7 @@ function WorktreeManagementSection() {
   const handleDeleteOrphanedImmediatelyChange = (checked: boolean) => {
     updateSettings({ worktrees: { deleteOrphanedImmediately: checked } });
   };
-  const cardGridProps: WorktreeCardGridProps = {
+  const managementProps: WorktreeManagementViewProps = {
     worktrees,
     onPrune: handlePrune,
     pendingPath,
@@ -1007,7 +1010,7 @@ function WorktreeManagementSection() {
           </Tooltip>
         }
       >
-        <WorktreeCardGrid {...cardGridProps} />
+        <WorktreeLedgerView {...managementProps} />
       </SettingsSection>
       <WorktreePruneConfirmation
         open={pruneDialogOpen}
