@@ -1786,6 +1786,23 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
         )
     }
 
+    func cachedSourceControlStatus(threadID: String) async throws -> FeatureSourceControlStatus {
+        let route = try threadRoute(for: threadID)
+        let context = try workspaceContext(route: route)
+        let events = await route.client.vcsStatusEvents(cwd: context.cwd)
+        var observation = NativeSourceControlStatusObservation()
+
+        for try await event in events {
+            if let status = observation.consume(event) {
+                return status
+            }
+        }
+
+        throw RPCError.protocolViolation(
+            "The source-control status stream ended before returning a snapshot."
+        )
+    }
+
     func performSourceControlAction(
         threadID: String,
         action: FeatureSourceControlAction,

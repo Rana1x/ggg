@@ -129,6 +129,56 @@ struct FeatureToolStateTests {
     }
 
     @Test
+    func cachedSourceControlObservationWaitsForRemoteStatusWithoutForcingARefresh() throws {
+        let workingTree = VCSWorkingTree(files: [], insertions: 0, deletions: 0)
+        let local = VCSLocalStatus(
+            isRepo: true,
+            sourceControlProvider: nil,
+            hasPrimaryRemote: true,
+            isDefaultRef: false,
+            refName: "feature/pr-link",
+            hasWorkingTreeChanges: false,
+            workingTree: workingTree
+        )
+        let remote = VCSRemoteStatus(
+            hasUpstream: true,
+            aheadCount: 1,
+            behindCount: 0,
+            aheadOfDefaultCount: 1,
+            pr: VCSChangeRequest(
+                number: 5804,
+                title: "Link thread rows",
+                url: "https://github.com/pingdotgg/t3code/pull/5804",
+                baseRef: "t3code/rebuild-mobile-app-swift",
+                headRef: "feature/pr-link",
+                state: "open"
+            )
+        )
+
+        var uncached = NativeSourceControlStatusObservation()
+        #expect(uncached.consume(.snapshot(local: local, remote: nil)) == nil)
+        let remoteUpdate = uncached.consume(.remoteUpdated(remote))
+        let loaded = try #require(remoteUpdate)
+        #expect(loaded.branch == "feature/pr-link")
+        #expect(loaded.pullRequest?.number == 5804)
+
+        var cached = NativeSourceControlStatusObservation()
+        #expect(cached.consume(.snapshot(local: local, remote: remote)) == loaded)
+
+        var localOnly = NativeSourceControlStatusObservation()
+        let noRemote = VCSLocalStatus(
+            isRepo: true,
+            sourceControlProvider: nil,
+            hasPrimaryRemote: false,
+            isDefaultRef: true,
+            refName: "main",
+            hasWorkingTreeChanges: false,
+            workingTree: workingTree
+        )
+        #expect(localOnly.consume(.snapshot(local: noRemote, remote: nil))?.branch == "main")
+    }
+
+    @Test
     func fullDiffHydrationRestoresUnchangedRegionsWithoutLosingPatchRows() {
         let file = FeatureReviewFile(
             path: "App.swift",

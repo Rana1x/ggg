@@ -195,4 +195,106 @@ struct HomeThreadMetadataTests {
             ) == nil
         )
     }
+
+    @Test
+    func pullRequestRequiresTheStatusToMatchTheThreadBranch() {
+        let pullRequest = FeaturePullRequest(
+            number: 5178,
+            title: "Native SwiftUI client",
+            state: "open",
+            url: URL(string: "https://github.com/pingdotgg/t3code/pull/5178")
+        )
+        let thread = FeatureThread(
+            id: "thread",
+            projectID: "project",
+            title: "Build",
+            branch: "feature/native-pr-link"
+        )
+
+        #expect(HomeThreadPullRequest.related(
+            to: thread,
+            in: FeatureSourceControlStatus(
+                branch: "feature/native-pr-link",
+                pullRequest: pullRequest
+            )
+        ) == pullRequest)
+        #expect(HomeThreadPullRequest.related(
+            to: thread,
+            in: FeatureSourceControlStatus(
+                branch: "feature/another-thread",
+                pullRequest: pullRequest
+            )
+        ) == nil)
+
+        for missingBranch in [nil, "", "   "] {
+            var missingThreadBranch = thread
+            missingThreadBranch.branch = missingBranch
+            #expect(HomeThreadPullRequest.related(
+                to: missingThreadBranch,
+                in: FeatureSourceControlStatus(
+                    branch: "feature/native-pr-link",
+                    pullRequest: pullRequest
+                )
+            ) == nil)
+        }
+        #expect(HomeThreadPullRequest.related(
+            to: thread,
+            in: FeatureSourceControlStatus(branch: nil, pullRequest: pullRequest)
+        ) == nil)
+    }
+
+    @Test
+    func pullRequestLinksOnlyOpenSafeWebURLs() {
+        var pullRequest = FeaturePullRequest(
+            number: 42,
+            title: "Safe",
+            state: "open",
+            url: URL(string: "https://github.com/pingdotgg/t3code/pull/42")
+        )
+
+        #expect(pullRequest.safeExternalURL == pullRequest.url)
+        pullRequest.url = URL(string: "t3code-swiftui://pull/42")
+        #expect(pullRequest.safeExternalURL == nil)
+        pullRequest.url = URL(string: "https://token@example.com/pull/42")
+        #expect(pullRequest.safeExternalURL == nil)
+        pullRequest.url = URL(string: "HTTP://127.0.0.1/pull/42")
+        #expect(pullRequest.safeExternalURL == pullRequest.url)
+        pullRequest.url = nil
+        #expect(pullRequest.safeExternalURL == nil)
+    }
+
+    @Test
+    func pullRequestCacheSharesAResolvedCheckoutAndRetriesOnlyFailures() throws {
+        let thread = { (id: String, environmentID: String?, branch: String?) in
+            FeatureThread(
+                id: id,
+                projectID: "project",
+                environmentID: environmentID,
+                title: id,
+                branch: branch,
+                worktreePath: " /work/pr-link "
+            )
+        }
+        let first = thread("first", "environment", " feature/pr-link ")
+        let second = thread("second", "environment", "feature/pr-link")
+        let otherEnvironment = thread("third", "other", "feature/pr-link")
+        let noBranch = thread("fourth", "environment", nil)
+        let firstKey = try #require(HomeThreadPullRequestCacheKey(thread: first))
+
+        #expect(firstKey == HomeThreadPullRequestCacheKey(thread: second))
+        #expect(firstKey != HomeThreadPullRequestCacheKey(thread: otherEnvironment))
+        #expect(HomeThreadPullRequestCacheKey(thread: noBranch) == nil)
+
+        let now = Date(timeIntervalSince1970: 1_000)
+        #expect(!HomeThreadPullRequestCacheEntry.resolved(
+            nil,
+            expiresAt: now.addingTimeInterval(1)
+        ).needsLoad(at: now))
+        #expect(HomeThreadPullRequestCacheEntry.resolved(
+            nil,
+            expiresAt: now
+        ).needsLoad(at: now))
+        #expect(!HomeThreadPullRequestCacheEntry.retryAfter(now.addingTimeInterval(1)).needsLoad(at: now))
+        #expect(HomeThreadPullRequestCacheEntry.retryAfter(now).needsLoad(at: now))
+    }
 }

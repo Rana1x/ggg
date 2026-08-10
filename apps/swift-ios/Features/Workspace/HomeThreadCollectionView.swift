@@ -59,6 +59,7 @@ struct HomeThreadCollectionView: UIViewRepresentable {
 
     static func dismantleUIView(_ collectionView: UICollectionView, coordinator: Coordinator) {
         coordinator.invalidateTimer()
+        coordinator.invalidatePullRequestLookups()
         collectionView.delegate = nil
     }
 
@@ -77,6 +78,8 @@ struct HomeThreadCollectionView: UIViewRepresentable {
         private var timer: Timer?
         private var timerTick = 0
         private var timerInterval: TimeInterval = 0
+        private var pullRequestCache: [HomeThreadPullRequestCacheKey: HomeThreadPullRequestCacheEntry] = [:]
+        private var pullRequestTasks: [HomeThreadPullRequestCacheKey: Task<Void, Never>] = [:]
 
         init(parent: HomeThreadCollectionView) {
             self.parent = parent
@@ -149,6 +152,11 @@ struct HomeThreadCollectionView: UIViewRepresentable {
         func invalidateTimer() {
             timer?.invalidate()
             timer = nil
+        }
+
+        func invalidatePullRequestLookups() {
+            pullRequestTasks.values.forEach { $0.cancel() }
+            pullRequestTasks.removeAll()
         }
 
         func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -250,12 +258,20 @@ struct HomeThreadCollectionView: UIViewRepresentable {
             now: Date
         ) {
             guard let item = itemsByID[identifier] else { return }
+            let resolvedPullRequest: FeaturePullRequest?
+            if case let .thread(thread, _, _, _, _) = item {
+                loadPullRequestIfNeeded(for: thread)
+                resolvedPullRequest = pullRequest(for: thread)
+            } else {
+                resolvedPullRequest = nil
+            }
             cell.contentConfiguration = UIHostingConfiguration {
                 HomeCollectionCellContent(
                     item: item,
                     projectFaviconClient: parent.projectFaviconClient,
                     isSelected: identifier.threadID == selectedThreadID,
-                    now: now
+                    now: now,
+                    pullRequest: resolvedPullRequest
                 )
             }
             .margins(.all, 0)
@@ -267,7 +283,54 @@ struct HomeThreadCollectionView: UIViewRepresentable {
             configureAccessibility(cell, item: item)
         }
 
+        private func pullRequest(for thread: FeatureThread) -> FeaturePullRequest? {
+            guard let key = HomeThreadPullRequestCacheKey(thread: thread) else { return nil }
+            return pullRequestCache[key]?.pullRequest
+        }
+
+        private func loadPullRequestIfNeeded(for thread: FeatureThread) {
+            guard let key = HomeThreadPullRequestCacheKey(thread: thread),
+                  pullRequestCache[key]?.needsLoad(at: .now) ?? true,
+                  pullRequestTasks[key] == nil else { return }
+            let client = parent.projectFaviconClient
+            pullRequestTasks[key] = Task { [weak self] in
+                let result: Result<FeaturePullRequest?, Error>
+                do {
+                    let status = try await client.cachedSourceControlStatus(threadID: thread.id)
+                    result = .success(HomeThreadPullRequest.related(to: thread, in: status))
+                } catch {
+                    result = .failure(error)
+                }
+                guard !Task.isCancelled, let self else { return }
+                pullRequestTasks[key] = nil
+                switch result {
+                case let .success(pullRequest):
+                    pullRequestCache[key] = .resolved(
+                        pullRequest,
+                        expiresAt: .now.addingTimeInterval(5 * 60)
+                    )
+                case .failure:
+                    pullRequestCache[key] = .retryAfter(.now.addingTimeInterval(10))
+                }
+                reconfigureThreadRows(matching: key)
+            }
+        }
+
+        private func reconfigureThreadRows(matching key: HomeThreadPullRequestCacheKey) {
+            guard let dataSource else { return }
+            let identifiers = itemsByID.compactMap { id, item -> HomeCollectionItem.ID? in
+                guard case let .thread(thread, _, _, _, _) = item,
+                      HomeThreadPullRequestCacheKey(thread: thread) == key else { return nil }
+                return id
+            }
+            guard !identifiers.isEmpty else { return }
+            var snapshot = dataSource.snapshot()
+            snapshot.reconfigureItems(identifiers)
+            dataSource.apply(snapshot, animatingDifferences: false)
+        }
+
         private func configureAccessibility(_ cell: HomeCollectionCell, item: HomeCollectionItem) {
+            cell.accessibilityCustomActions = nil
             switch item {
             case let .thread(thread, context, _, _, _):
                 cell.isAccessibilityElement = true
@@ -275,8 +338,21 @@ struct HomeThreadCollectionView: UIViewRepresentable {
                     ? [.button, .selected]
                     : .button
                 cell.accessibilityLabel = thread.title
-                cell.accessibilityValue = threadAccessibilityValue(thread, context: context)
+                let baseValue = threadAccessibilityValue(thread, context: context)
+                cell.accessibilityValue = baseValue
                 cell.accessibilityHint = "Opens task"
+                if let pullRequest = pullRequest(for: thread),
+                   let url = pullRequest.safeExternalURL {
+                    cell.accessibilityValue = "\(baseValue). Pull request \(pullRequest.number), \(pullRequest.state)."
+                    cell.accessibilityCustomActions = [
+                        UIAccessibilityCustomAction(
+                            name: "Open pull request \(pullRequest.number), \(pullRequest.state)"
+                        ) { _ in
+                            UIApplication.shared.open(url)
+                            return true
+                        },
+                    ]
+                }
                 cell.onAccessibilityActivate = { [weak self] in
                     guard let self else { return }
                     let previousSelection = self.selectedThreadID
@@ -645,6 +721,7 @@ private struct HomeCollectionCellContent: View {
     let projectFaviconClient: any FeatureClient
     let isSelected: Bool
     let now: Date
+    let pullRequest: FeaturePullRequest?
 
     @ViewBuilder
     var body: some View {
@@ -657,7 +734,8 @@ private struct HomeCollectionCellContent: View {
                 isSelected: isSelected,
                 style: style,
                 now: now,
-                allowsMultilineTitle: allowsMultilineTitle
+                allowsMultilineTitle: allowsMultilineTitle,
+                pullRequest: pullRequest
             )
         case let .shelfHeader(shelf, count, isExpanded):
             HomeShelfHeader(
@@ -695,6 +773,43 @@ private struct HomeCollectionCellContent: View {
                 .padding(.vertical, 3)
         }
     }
+}
+
+struct HomeThreadPullRequestCacheKey: Hashable {
+    let environmentID: String?
+    let projectID: String
+    let branch: String
+    let worktreePath: String?
+
+    init?(thread: FeatureThread) {
+        guard let branch = thread.branch?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !branch.isEmpty else { return nil }
+        environmentID = thread.environmentID
+        projectID = thread.projectID
+        self.branch = branch
+        worktreePath = thread.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+}
+
+enum HomeThreadPullRequestCacheEntry {
+    case resolved(FeaturePullRequest?, expiresAt: Date)
+    case retryAfter(Date)
+
+    var pullRequest: FeaturePullRequest? {
+        guard case let .resolved(pullRequest, _) = self else { return nil }
+        return pullRequest
+    }
+
+    func needsLoad(at date: Date) -> Bool {
+        switch self {
+        case let .resolved(_, expiresAt): expiresAt <= date
+        case let .retryAfter(retryAfter): retryAfter <= date
+        }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 private extension Optional where Wrapped == [IndexPath] {
