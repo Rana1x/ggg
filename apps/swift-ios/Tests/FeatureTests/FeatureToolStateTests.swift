@@ -4,7 +4,7 @@ import Testing
 @Suite("Thread tool state")
 struct FeatureToolStateTests {
     @Test
-    func mapsCachedSourceControlSnapshotWithoutRemoteStatus() {
+    func waitsForRemoteStatusWhenRepositoryHasPrimaryRemote() {
         let local = VCSLocalStatus(
             isRepo: true,
             sourceControlProvider: nil,
@@ -21,11 +21,71 @@ struct FeatureToolStateTests {
 
         let status = NativeWorkspaceMapper.sourceControl(local: local, remote: nil)
 
-        #expect(status.isRepository)
-        #expect(status.branch == "feature/cached-status")
+        #expect(status == nil)
+    }
+
+    @Test
+    func mapsCachedLocalSnapshotWhenRepositoryHasNoPrimaryRemote() throws {
+        let local = VCSLocalStatus(
+            isRepo: true,
+            sourceControlProvider: nil,
+            hasPrimaryRemote: false,
+            isDefaultRef: false,
+            refName: "feature/local-only",
+            hasWorkingTreeChanges: true,
+            workingTree: VCSWorkingTree(
+                files: [VCSWorkingTreeFile(path: "App.swift", insertions: 2, deletions: 1)],
+                insertions: 2,
+                deletions: 1
+            )
+        )
+
+        let status = try #require(
+            NativeWorkspaceMapper.sourceControl(local: local, remote: nil)
+        )
+
+        #expect(status.branch == "feature/local-only")
         #expect(status.aheadCount == 0)
         #expect(status.behindCount == 0)
         #expect(status.files.map(\.path) == ["App.swift"])
+    }
+
+    @Test
+    func coldRemoteSnapshotCompletesWhenRemoteUpdateArrives() throws {
+        let local = VCSLocalStatus(
+            isRepo: true,
+            sourceControlProvider: nil,
+            hasPrimaryRemote: true,
+            isDefaultRef: false,
+            refName: "feature/cached-status",
+            hasWorkingTreeChanges: false,
+            workingTree: VCSWorkingTree(files: [], insertions: 0, deletions: 0)
+        )
+        let remote = VCSRemoteStatus(
+            hasUpstream: true,
+            aheadCount: 2,
+            behindCount: 1,
+            aheadOfDefaultCount: 2,
+            pr: VCSChangeRequest(
+                number: 42,
+                title: "Cached status",
+                url: "https://github.com/pingdotgg/t3code/pull/42",
+                baseRef: "main",
+                headRef: "feature/cached-status",
+                state: "OPEN"
+            )
+        )
+        var accumulator = NativeSourceControlStatusAccumulator()
+
+        let initial = accumulator.consume(.snapshot(local: local, remote: nil))
+        #expect(initial == nil)
+        let updated = accumulator.consume(.remoteUpdated(remote))
+        let status = try #require(updated)
+
+        #expect(status.aheadCount == 2)
+        #expect(status.behindCount == 1)
+        #expect(status.pullRequest?.number == 42)
+        #expect(!status.availableActions.contains(.createPullRequest))
     }
 
     @Test

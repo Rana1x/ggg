@@ -67,7 +67,7 @@ enum NativeWorkspaceMapper {
     }
 
     static func sourceControl(_ status: VCSStatus) -> FeatureSourceControlStatus {
-        FeatureSourceControlStatus(
+        return FeatureSourceControlStatus(
             isRepository: status.isRepo,
             branch: status.refName,
             aheadCount: status.aheadCount,
@@ -93,8 +93,9 @@ enum NativeWorkspaceMapper {
     static func sourceControl(
         local: VCSLocalStatus,
         remote: VCSRemoteStatus?
-    ) -> FeatureSourceControlStatus {
-        FeatureSourceControlStatus(
+    ) -> FeatureSourceControlStatus? {
+        guard !local.hasPrimaryRemote || remote != nil else { return nil }
+        return FeatureSourceControlStatus(
             isRepository: local.isRepo,
             branch: local.refName,
             aheadCount: remote?.aheadCount ?? 0,
@@ -367,5 +368,25 @@ enum NativeWorkspaceMapper {
                 .first
                 ?? ""
         )
+    }
+}
+
+struct NativeSourceControlStatusAccumulator {
+    private var local: VCSLocalStatus?
+    private var remote: VCSRemoteStatus?
+
+    mutating func consume(_ event: VCSStatusEvent) -> FeatureSourceControlStatus? {
+        switch event {
+        case let .snapshot(local, remote):
+            self.local = local
+            self.remote = remote
+        case let .localUpdated(local):
+            self.local = local
+        case let .remoteUpdated(remote):
+            self.remote = remote
+        }
+
+        guard let local else { return nil }
+        return NativeWorkspaceMapper.sourceControl(local: local, remote: remote)
     }
 }

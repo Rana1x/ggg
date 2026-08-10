@@ -1784,14 +1784,10 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
         let cached = try await withThrowingTaskGroup(of: FeatureSourceControlStatus?.self) { group in
             group.addTask {
                 let events = await route.client.vcsStatusEvents(cwd: context.cwd)
+                var accumulator = NativeSourceControlStatusAccumulator()
                 do {
                     for try await event in events {
-                        switch event {
-                        case let .snapshot(local, remote):
-                            return NativeWorkspaceMapper.sourceControl(local: local, remote: remote)
-                        case .localUpdated, .remoteUpdated:
-                            continue
-                        }
+                        if let status = accumulator.consume(event) { return status }
                     }
                 } catch {
                     return nil
