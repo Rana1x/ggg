@@ -11,10 +11,15 @@ public struct SettingsView: View {
     @State private var showingT3Connect = false
     @State private var removalTarget: FeatureEnvironment?
     @State private var saveErrorMessage: String?
+    private let appVersionLabel: String
+    private let buildChangelog: BuildChangelog?
 
     public init(model: FeatureRootModel) {
         self.model = model
         _settings = State(initialValue: model.snapshot.settings)
+        let info = Bundle.main.infoDictionary
+        appVersionLabel = SettingsAboutMetadata.appVersionLabel(info: info)
+        buildChangelog = BuildChangelog.embedded
     }
 
     public var body: some View {
@@ -337,6 +342,22 @@ public struct SettingsView: View {
             VStack(spacing: 0) {
                 SettingsValueRow(title: "App", value: appDisplayName)
                 settingsDivider
+                SettingsValueRow(title: "Version", value: appVersionLabel)
+                settingsDivider
+                NavigationLink {
+                    BuildChangelogView(
+                        changelog: buildChangelog,
+                        versionLabel: appVersionLabel
+                    )
+                } label: {
+                    SettingsNavigationRow(
+                        title: "Build changelog",
+                        systemImage: "clock.arrow.circlepath",
+                        trailingSystemImage: "chevron.right"
+                    )
+                }
+                .buttonStyle(.plain)
+                settingsDivider
                 SettingsValueRow(title: "Platform", value: "Native SwiftUI")
                 settingsDivider
                 Link(destination: URL(string: "https://github.com/pingdotgg/t3code")!) {
@@ -551,6 +572,21 @@ public struct SettingsView: View {
     }
 }
 
+enum SettingsAboutMetadata {
+    static func appVersionLabel(info: [String: Any]?) -> String {
+        let version = nonemptyValue("CFBundleShortVersionString", info: info) ?? "?"
+        let build = nonemptyValue("CFBundleVersion", info: info) ?? "?"
+        return "\(version) (\(build))"
+    }
+
+    private static func nonemptyValue(_ key: String, info: [String: Any]?) -> String? {
+        guard let value = info?[key] as? String,
+              !value.isEmpty,
+              !value.hasPrefix("$(")
+        else { return nil }
+        return value
+    }
+}
 private struct EnvironmentStatusPresentation {
     let title: String
     let symbol: String

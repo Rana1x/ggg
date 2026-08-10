@@ -19,8 +19,10 @@ require_cmd() {
 }
 
 require_cmd awk
+require_cmd base64
 require_cmd mktemp
 require_cmd plutil
+require_cmd tr
 require_cmd xcodebuild
 require_cmd xcrun
 
@@ -75,9 +77,23 @@ fi
 build_settings=(
   "DEVELOPMENT_TEAM=${DEVELOPMENT_TEAM}"
 )
+CHANGELOG_FILE=""
+DEVICE_JSON=""
+cleanup() {
+  [[ -z "${CHANGELOG_FILE}" ]] || rm -f -- "${CHANGELOG_FILE}"
+  [[ -z "${DEVICE_JSON}" ]] || rm -f -- "${DEVICE_JSON}"
+}
+trap cleanup EXIT
 
+if [[ "${CONFIGURATION}" == "Debug" ]]; then
+  CHANGELOG_FILE="$(mktemp -t t3-swift-changelog.XXXXXX)"
+  CHANGELOG_BASE_REF="${T3_SWIFT_CHANGELOG_BASE_REF:-upstream/t3code/rebuild-mobile-app-swift}"
+  xcrun swift "${SCRIPT_DIR}/generate-build-changelog.swift" \
+    "${APP_DIR}/../.." "${CHANGELOG_BASE_REF}" "${CHANGELOG_FILE}"
+  BUILD_CHANGELOG="$(base64 < "${CHANGELOG_FILE}" | tr -d '\n')"
+  build_settings+=("T3_BUILD_CHANGELOG=${BUILD_CHANGELOG}")
+fi
 DEVICE_JSON="$(mktemp -t t3-swift-devices.XXXXXX)"
-trap 'unlink "${DEVICE_JSON}" 2>/dev/null || true' EXIT
 xcrun devicectl list devices --json-output "${DEVICE_JSON}" --quiet >/dev/null
 DESTINATION_ID="$(
   xcrun swift "${SCRIPT_DIR}/resolve-device-udid.swift" "${DEVICE_JSON}" "${DEVICE_ID}"
