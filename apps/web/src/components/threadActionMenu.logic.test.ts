@@ -44,6 +44,20 @@ describe("buildThreadActionMenuItems", () => {
     expect(ids(baseState)).toEqual(expect.arrayContaining(["pin", "settle", "snooze"]));
   });
 
+  it("offers an optional archive action and preserves its blocked state", () => {
+    expect(buildThreadActionMenuItems(baseState).some((item) => item.id === "archive")).toBe(false);
+
+    const items = buildThreadActionMenuItems({ ...baseState, archive: { disabled: true } });
+    expect(items.find((item) => item.id === "archive")).toEqual({
+      id: "archive",
+      label: "Archive thread",
+      disabled: true,
+    });
+    expect(items.map((item) => item.id)).toEqual(
+      expect.arrayContaining(["settle", "archive", "snooze"]),
+    );
+  });
+
   it("disables snooze when the thread cannot snooze, keeping presets visible", () => {
     const snooze = buildThreadActionMenuItems({ ...baseState, canSnoozeNow: false }).find(
       (item) => item.id === "snooze",

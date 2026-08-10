@@ -12,6 +12,7 @@ export type ThreadActionMenuId =
   | "unpin"
   | "settle"
   | "unsettle"
+  | "archive"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -36,6 +37,7 @@ export interface ThreadActionMenuState {
     readonly titleRegeneration: boolean;
   };
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
+  readonly archive?: { readonly disabled: boolean };
 }
 
 /**
@@ -70,6 +72,15 @@ export function buildThreadActionMenuItems(
           state.isSettled
             ? { id: "unsettle" as const, label: "Un-settle thread" }
             : { id: "settle" as const, label: "Settle thread" },
+        ]
+      : []),
+    ...(state.archive
+      ? [
+          {
+            id: "archive" as const,
+            label: "Archive thread",
+            disabled: state.archive.disabled,
+          },
         ]
       : []),
     ...(state.supports.snooze
