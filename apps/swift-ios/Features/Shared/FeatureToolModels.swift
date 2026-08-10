@@ -48,6 +48,113 @@ public struct FeatureFileEntry: Identifiable, Sendable, Equatable, Hashable, Cod
     }
 }
 
+public struct FeatureWorkspaceFileLink: Identifiable, Sendable, Equatable, Hashable {
+    private static let extensionlessFileNames: Set<String> = [
+        "Makefile", "makefile", "GNUmakefile", "Dockerfile", "Containerfile", "Justfile",
+        "justfile", "Rakefile", "Gemfile", "Procfile", "Brewfile", "Caddyfile", "Vagrantfile",
+        "Jenkinsfile", "Podfile", "Fastfile", "BUILD", "WORKSPACE", "LICENSE", "LICENCE",
+        "COPYING", "NOTICE", "AUTHORS", "CONTRIBUTORS", "CHANGELOG", "README", "CODEOWNERS",
+    ]
+
+    public let path: String
+
+    public var id: String { path }
+
+    public var entry: FeatureFileEntry {
+        FeatureFileEntry(
+            path: path,
+            name: URL(fileURLWithPath: path).lastPathComponent,
+            kind: .file
+        )
+    }
+
+    public init?(url: URL, workspaceRoot: String?) {
+        let scheme = url.scheme?.lowercased()
+        guard url.host == nil, url.user == nil else { return nil }
+
+        let decodedPath: String
+        if scheme == nil || scheme == "file" {
+            decodedPath = Self.removingPosition(from: url.path)
+        } else {
+            guard let recoveredPath = Self.positionedBareFilePath(from: url) else { return nil }
+            decodedPath = recoveredPath
+        }
+        guard !decodedPath.isEmpty else { return nil }
+
+        let normalizedRoot = workspaceRoot.map(Self.standardize)
+        let relativePath: String
+        if decodedPath.hasPrefix("/") {
+            guard let normalizedRoot,
+                  let containedPath = Self.relativePath(
+                      for: Self.standardize(decodedPath),
+                      in: normalizedRoot
+                  ) else { return nil }
+            relativePath = containedPath
+        } else {
+            guard let normalizedPath = Self.normalizeRelative(
+                decodedPath
+            ) else { return nil }
+            relativePath = normalizedPath
+        }
+
+        guard !relativePath.isEmpty,
+              relativePath != ".",
+              relativePath != "..",
+              !relativePath.hasPrefix("../"),
+              !relativePath.hasPrefix("/") else { return nil }
+        path = relativePath
+    }
+
+    private static func positionedBareFilePath(from url: URL) -> String? {
+        let destination = url.absoluteString
+            .split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
+            .split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        let decoded = String(destination).removingPercentEncoding ?? String(destination)
+        let path = removingPosition(from: decoded)
+        guard path != decoded,
+              Self.extensionlessFileNames.contains(path),
+              path.caseInsensitiveCompare(url.scheme ?? "") == .orderedSame else { return nil }
+        return path
+    }
+
+    private static func removingPosition(from path: String) -> String {
+        var result = path
+        for _ in 0 ..< 2 {
+            guard let separator = result.lastIndex(of: ":") else { break }
+            let suffix = result[result.index(after: separator)...]
+            guard !suffix.isEmpty, suffix.allSatisfy(\.isNumber) else { break }
+            result.removeSubrange(separator...)
+        }
+        return result
+    }
+
+    private static func standardize(_ path: String) -> String {
+        (path as NSString).standardizingPath
+    }
+
+    private static func normalizeRelative(_ path: String) -> String? {
+        var components: [Substring] = []
+        for component in path.split(separator: "/", omittingEmptySubsequences: true) {
+            switch component {
+            case ".":
+                continue
+            case "..":
+                guard components.popLast() != nil else { return nil }
+            default:
+                components.append(component)
+            }
+        }
+        return components.joined(separator: "/")
+    }
+
+    private static func relativePath(for absolutePath: String, in root: String) -> String? {
+        if absolutePath == root { return nil }
+        let prefix = root == "/" ? root : root + "/"
+        guard absolutePath.hasPrefix(prefix) else { return nil }
+        return String(absolutePath.dropFirst(prefix.count))
+    }
+}
+
 public extension Array where Element == FeatureFileEntry {
     func featureFiltered(by query: String, includesHidden: Bool) -> [FeatureFileEntry] {
         let visible = includesHidden ? self : filter { !$0.isHidden }
