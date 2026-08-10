@@ -7,6 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type {
@@ -14,6 +15,7 @@ import type {
   ServiceLauncherChildMessage,
   ServiceLauncherContext,
   ServiceLauncherParentMessage,
+  ServiceLauncherPresence,
   ServiceState,
   ServiceUpdateRecord,
 } from "./cloud/serviceProtocol.ts";
@@ -24,13 +26,80 @@ import {
   parseServiceState,
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
+  SERVICE_PID_FILE,
+  decodeServiceLauncherPresence,
+  encodeServiceLauncherPresence,
+  serviceLauncherPresenceIsFromThisBoot,
+  SERVICE_SELF_SUPERVISE_ENV,
   SERVICE_STATE_FILE,
   SERVICE_STOP_MARKER_FILE,
+  SERVICE_STOP_REQUEST_FILE,
 } from "./cloud/serviceProtocol.ts";
 
 const HANDOFF_DELAY_MS = 2_000;
 const PREPARED_TIMEOUT_MS = 120_000;
 const TERMINATE_GRACE_MS = 5_000;
+
+/**
+ * Windows only. A Startup folder shortcut has no supervisor, so the launcher
+ * does the job the systemd unit does on Linux. These three mirror RestartSec=5,
+ * StartLimitBurst=5 and StartLimitIntervalSec=300, so a self-supervising
+ * launcher gives up at exactly the point systemd would. The burst counts the
+ * first start as well, the way systemd counts it, so five means four restarts.
+ */
+const RESTART_DELAY_MS = 5_000;
+const RESTART_BURST = 5;
+const RESTART_WINDOW_MS = 300_000;
+/** Windows only. How often the launcher looks for a stop request. Directory
+    watching misses events, so this poll is the real delivery guarantee. */
+const STOP_REQUEST_WATCH_INTERVAL_MS = 2_000;
+/**
+ * Windows only. A request older than this when the launcher starts was left by
+ * a stop nobody completed, so obeying it would stop a launcher the request was
+ * never meant for. The window is generous on purpose: some filesystems report
+ * a coarse modification time, and wrongly ignoring a real stop is far worse
+ * than wrongly obeying an old one. Ignoring one lets an install rewrite the
+ * runtime under a launcher that is still running.
+ */
+const STOP_REQUEST_GRACE_MS = 5_000;
+
+/** Windows only. Set by the generated logon script. systemd never sets it. */
+const isSelfSupervising = (): boolean => process.env[SERVICE_SELF_SUPERVISE_ENV] === "1";
+
+/** Windows only. Milliseconds since the epoch when this machine last booted. */
+const currentBootTimeMs = (): number => Date.now() - NodeOS.uptime() * 1_000;
+
+/**
+ * Windows only. How often a running launcher refreshes its pid record.
+ *
+ * The boot stamp catches a record left by an earlier boot, but not one left by
+ * a launcher that crashed during this boot whose id has since been handed to an
+ * unrelated process. A record that stops being refreshed is proof of death on
+ * its own, whoever holds that id now.
+ */
+const PID_HEARTBEAT_MS = 15_000;
+/** Generous against a paused or heavily loaded machine, still far below a reboot. */
+const PID_RECORD_STALE_AFTER_MS = 90_000;
+/**
+ * Windows only. How long a takeover of a leftover pid record may sit before it
+ * counts as abandoned. The work it covers is a stat, a read, a delete and a
+ * write, so this is orders of magnitude more than any real one needs.
+ */
+const TAKEOVER_STALE_AFTER_MS = 30_000;
+
+/**
+ * Windows only. Signal 0 asks the kernel whether a process exists without
+ * touching it. A permission error means it exists but is not ours, which still
+ * counts as running.
+ */
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException | undefined)?.code === "EPERM";
+  }
+}
 
 type TerminalStatus = "committed" | "rolled-back" | "failed";
 type ChildRole = "active" | "trial";
@@ -262,9 +331,39 @@ async function terminateChild(
 const stopMarkerPath = (baseDir: string) =>
   NodePath.join(baseDir, "runtime", SERVICE_STOP_MARKER_FILE);
 
+/** Windows only. Written by the CLI to ask for a stop, because there is no SIGTERM. */
+const stopRequestPath = (baseDir: string) =>
+  NodePath.join(baseDir, "runtime", SERVICE_STOP_REQUEST_FILE);
+
+/** Windows only. Present exactly while a self-supervising launcher is running. */
+const pidFilePath = (baseDir: string) => NodePath.join(baseDir, "runtime", SERVICE_PID_FILE);
+
+/** Windows only. A record nobody has refreshed lately belongs to a dead launcher. */
+async function pidRecordIsStale(target: string): Promise<boolean> {
+  try {
+    const stats = await NodeFSP.stat(target);
+    return Date.now() - stats.mtimeMs > PID_RECORD_STALE_AFTER_MS;
+  } catch {
+    return true;
+  }
+}
+
+export interface LauncherOptions {
+  /**
+   * Windows only. Whether this launcher must restart its own child and watch
+   * for stop requests. Defaults to the flag the generated logon script sets,
+   * which systemd never sets.
+   */
+  readonly selfSupervise?: boolean;
+  /** Overridable so tests do not sit through the real wait. */
+  readonly restartDelayMs?: number;
+}
+
 export class Launcher {
   readonly #baseDir: string;
   readonly #statePath: string;
+  readonly #selfSupervise: boolean;
+  readonly #restartDelayMs: number;
   #state: ServiceState;
   #child: ManagedChild | null = null;
   #timer: NodeJS.Timeout | undefined;
@@ -272,12 +371,31 @@ export class Launcher {
   #stopRequested = false;
   #stopping = false;
   #done = false;
+  /** Windows only. Restart times inside the current window. */
+  #restartAttempts: Array<number> = [];
+  /** Windows only. Used to tell a fresh stop request from a leftover one. */
+  #startedAt = 0;
+  /** Windows only. Modification time of a request already judged stale. */
+  #dismissedRequestAt: number | undefined;
+  /**
+   * Windows only. Recovery clears a stale stop marker, so acting on a request
+   * before it runs would let recovery wipe the marker the stop just wrote. The
+   * child would then read "a replacement server is coming" while none is.
+   */
+  #recovered = false;
+  #pidHeartbeat: NodeJS.Timeout | undefined;
+  #stopWatcher: NodeFS.FSWatcher | undefined;
+  #stopPoll: NodeJS.Timeout | undefined;
+  /** Windows only. Lets a stop cut a restart backoff short instead of queueing behind it. */
+  #restartWait: { readonly timer: NodeJS.Timeout; readonly resolve: () => void } | undefined;
   readonly #completion = Promise.withResolvers<void>();
 
-  constructor(baseDir: string, state: ServiceState) {
+  constructor(baseDir: string, state: ServiceState, options?: LauncherOptions) {
     this.#baseDir = baseDir;
     this.#statePath = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
     this.#state = state;
+    this.#selfSupervise = options?.selfSupervise ?? isSelfSupervising();
+    this.#restartDelayMs = options?.restartDelayMs ?? RESTART_DELAY_MS;
   }
 
   async run(): Promise<void> {
@@ -285,13 +403,250 @@ export class Launcher {
     const onSigint = () => void this.stop("SIGINT");
     process.once("SIGTERM", onSigterm);
     process.once("SIGINT", onSigint);
+    const supervising = this.#selfSupervise;
+    let owned = false;
+    this.#startedAt = Date.now();
+    // The first start counts toward the burst, the way systemd counts it.
+    this.#restartAttempts = [this.#startedAt];
     try {
+      if (supervising) {
+        // Claimed before anything else, and never swallowed on failure. The CLI
+        // reads an absent pid file as proof nothing is running, so a live
+        // launcher without one would let an install rewrite the runtime
+        // underneath it and start a second server on the same database.
+        owned = await this.#claimPidFile();
+        if (!owned) {
+          // Another launcher is already running, which happens when the Startup
+          // shortcut fires twice. Leave it alone and exit.
+          process.stderr.write("[service-launcher] another launcher is already running\n");
+          return;
+        }
+        this.#startPidHeartbeat();
+        this.#watchStopRequest();
+      }
       this.#enqueue(() => this.#recover());
+      this.#enqueue(async () => {
+        this.#recovered = true;
+      });
       await this.#completion.promise;
     } finally {
       process.off("SIGTERM", onSigterm);
       process.off("SIGINT", onSigint);
+      this.#stopWatchingStopRequest();
+      clearInterval(this.#pidHeartbeat);
+      this.#pidHeartbeat = undefined;
+      if (owned) {
+        // Removing these before run() returns is how the CLI learns the stop
+        // finished. Doing it after would race the process exiting.
+        await NodeFSP.rm(stopRequestPath(this.#baseDir), { force: true }).catch(() => undefined);
+        await this.#releasePidFile();
+      }
     }
+  }
+
+  /**
+   * Windows only. Claims the pid file exclusively. Returns false when another
+   * live launcher already owns it, which is what stops a Startup shortcut that
+   * fires twice from running two servers against one database.
+   */
+  async #claimPidFile(): Promise<boolean> {
+    const target = pidFilePath(this.#baseDir);
+    await NodeFSP.mkdir(NodePath.dirname(target), { recursive: true, mode: 0o700 });
+    if (await this.#writePidFileExclusive(target)) return true;
+
+    if (await this.#pidFileHolderIsAlive()) return false;
+
+    // The record is leftover. Clearing it and creating our own is two steps, so
+    // two launchers racing here could both delete and both claim. An exclusive
+    // takeover file decides a single winner; everyone else loses and exits.
+    const takeover = `${target}.takeover`;
+    if (!(await this.#claimTakeover(takeover))) return false;
+    try {
+      // Re-check under the takeover: the previous holder may have revived.
+      if (await this.#pidFileHolderIsAlive()) return false;
+      await NodeFSP.rm(target, { force: true });
+      return await this.#writePidFileExclusive(target);
+    } finally {
+      await NodeFSP.rm(takeover, { force: true }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Windows only. Wins the right to replace a leftover pid record.
+   *
+   * A takeover spans a handful of file operations, so one that has been sitting
+   * around was abandoned by a launcher that died mid-claim, or by the machine
+   * losing power. Treating that as "somebody is busy" would block every start
+   * from then on, and the only cure would be deleting a hidden file by hand.
+   */
+  async #claimTakeover(takeover: string): Promise<boolean> {
+    if (await this.#createTakeover(takeover)) return true;
+
+    let abandonedAt: number | undefined;
+    try {
+      const stats = await NodeFSP.stat(takeover);
+      abandonedAt =
+        Date.now() - stats.mtimeMs > TAKEOVER_STALE_AFTER_MS ? stats.mtimeMs : undefined;
+    } catch {
+      // It vanished, so the launcher holding it finished. Let that one win.
+      return false;
+    }
+    if (abandonedAt === undefined) return false;
+
+    // Renaming picks a single winner without a read-then-delete window:
+    // concurrent renames of one source leave exactly one success, and everyone
+    // else finds the source already gone.
+    const claimed = `${takeover}.${process.pid}.${NodeCrypto.randomUUID()}`;
+    try {
+      await NodeFSP.rename(takeover, claimed);
+    } catch {
+      return false;
+    }
+    await NodeFSP.rm(claimed, { force: true }).catch(() => undefined);
+    return await this.#createTakeover(takeover);
+  }
+
+  async #createTakeover(takeover: string): Promise<boolean> {
+    try {
+      await (await NodeFSP.open(takeover, "wx", 0o600)).close();
+      return true;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+      return false;
+    }
+  }
+
+  async #writePidFileExclusive(target: string): Promise<boolean> {
+    try {
+      const handle = await NodeFSP.open(target, "wx", 0o600);
+      try {
+        await handle.writeFile(
+          encodeServiceLauncherPresence({
+            pid: process.pid,
+            bootTimeMs: currentBootTimeMs(),
+          }),
+          "utf8",
+        );
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      return true;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+      return false;
+    }
+  }
+
+  /**
+   * Windows only. True only for a record from this boot, naming a live process,
+   * and still being refreshed. A live owner wins even when it is this very
+   * process: two Launcher instances in one process are still two servers on one
+   * database, so there is nothing to exempt.
+   */
+  async #pidFileHolderIsAlive(): Promise<boolean> {
+    const owner = await this.#readPidFile();
+    if (owner === undefined) return false;
+    if (!serviceLauncherPresenceIsFromThisBoot(owner, currentBootTimeMs())) return false;
+    if (!processIsAlive(owner.pid)) return false;
+    return !(await pidRecordIsStale(pidFilePath(this.#baseDir)));
+  }
+
+  /** Windows only. Keeps this launcher's record demonstrably fresh. */
+  #startPidHeartbeat(): void {
+    const target = pidFilePath(this.#baseDir);
+    this.#pidHeartbeat = setInterval(() => {
+      void NodeFSP.utimes(target, new Date(), new Date()).catch(() => undefined);
+    }, PID_HEARTBEAT_MS);
+    this.#pidHeartbeat.unref();
+  }
+
+  async #readPidFile(): Promise<ServiceLauncherPresence | undefined> {
+    const contents = await NodeFSP.readFile(pidFilePath(this.#baseDir), "utf8").catch(() => "");
+    return decodeServiceLauncherPresence(contents);
+  }
+
+  /** Windows only. Only clears the file if this process still owns it. */
+  async #releasePidFile(): Promise<void> {
+    if ((await this.#readPidFile())?.pid !== process.pid) return;
+    await NodeFSP.rm(pidFilePath(this.#baseDir), { force: true }).catch(() => undefined);
+  }
+
+  /**
+   * Windows only. Watches for the CLI's stop request, because Windows has no
+   * SIGTERM. The stop it triggers is not graceful: the child is terminated
+   * without running its shutdown finalizer.
+   */
+  #watchStopRequest(): void {
+    const target = stopRequestPath(this.#baseDir);
+    const check = () => {
+      if (!this.#recovered || this.#stopRequested || this.#stopping) return;
+      void NodeFSP.stat(target).then(
+        async (stats) => {
+          if (this.#stopRequested || this.#stopping) return;
+          if (this.#dismissedRequestAt === stats.mtimeMs) return;
+          if (stats.mtimeMs >= this.#startedAt - STOP_REQUEST_GRACE_MS) {
+            await this.stop("SIGTERM");
+            return;
+          }
+          // Left behind by a stop nobody completed. Remember it rather than
+          // deleting it: the CLI reads a vanished pid file as proof that a
+          // launcher stopped, and deleting files here must never look like that.
+          this.#dismissedRequestAt = stats.mtimeMs;
+        },
+        () => undefined,
+      );
+    };
+    try {
+      this.#stopWatcher = NodeFS.watch(NodePath.dirname(target), () => check());
+      // An error event with no listener is an uncaught exception, and Windows
+      // emits EPERM here when the watched directory goes away. The poll below
+      // is the real delivery guarantee, so losing the watcher costs nothing.
+      this.#stopWatcher.on("error", () => undefined);
+    } catch {
+      // Best effort, for the same reason.
+    }
+    this.#stopPoll = setInterval(check, STOP_REQUEST_WATCH_INTERVAL_MS);
+    this.#stopPoll.unref();
+    check();
+  }
+
+  #stopWatchingStopRequest(): void {
+    this.#stopWatcher?.close();
+    this.#stopWatcher = undefined;
+    clearInterval(this.#stopPoll);
+    this.#stopPoll = undefined;
+  }
+
+  /**
+   * Windows only. Waits out the restart backoff, but returns early when a stop
+   * arrives. The wait runs inside a queued transition, so sleeping through it
+   * would delay the stop by the full delay and eat the CLI's patience.
+   */
+  #waitBeforeRestart(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        this.#restartWait = undefined;
+        resolve();
+      }, this.#restartDelayMs);
+      this.#restartWait = {
+        timer,
+        resolve: () => {
+          clearTimeout(timer);
+          this.#restartWait = undefined;
+          resolve();
+        },
+      };
+    });
+  }
+
+  /** Windows only. False once the burst limit is reached inside the window. */
+  #recordRestartAttempt(): boolean {
+    const now = Date.now();
+    this.#restartAttempts = this.#restartAttempts.filter((at) => now - at < RESTART_WINDOW_MS);
+    if (this.#restartAttempts.length >= RESTART_BURST) return false;
+    this.#restartAttempts.push(now);
+    return true;
   }
 
   #enqueue(transition: () => Promise<void>): void {
@@ -328,6 +683,9 @@ export class Launcher {
       return;
     }
     this.#stopRequested = true;
+    // Windows only. A restart backoff holds the transition queue, so a stop
+    // queued behind it would wait the full delay before it even started.
+    this.#restartWait?.resolve();
     this.#clearTimer();
     this.#enqueue(async () => {
       // Let an update transition already in progress start its replacement
@@ -571,6 +929,21 @@ export class Launcher {
     if (pending?.status === "pending") {
       await this.#startTrial(pending);
       return;
+    }
+    // Windows only. Nothing supervises a Startup folder entry, so the launcher
+    // does what Restart=always does on Linux, and gives up on the same terms.
+    // Without the flag this still throws, so the Linux path is unchanged.
+    while (this.#selfSupervise && this.#recordRestartAttempt()) {
+      await this.#waitBeforeRestart();
+      if (this.#stopping || this.#done || this.#stopRequested) return;
+      try {
+        await this.#startChild(this.#state.activeVersion, "active", this.#state.update);
+        return;
+      } catch {
+        // A start can fail transiently, and letting that escape would reach
+        // #fatal and kill the launcher outright. Spend another attempt from the
+        // same burst instead, so the supervisor survives what it exists for.
+      }
     }
     throw new Error(`Active child exited unexpectedly (${String(code ?? signal ?? "unknown")}).`);
   }
