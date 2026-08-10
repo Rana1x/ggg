@@ -324,6 +324,10 @@ public struct SettingsView: View {
                 settingsDivider
                 SettingsValueRow(title: "Platform", value: "Native SwiftUI")
                 settingsDivider
+                SettingsValueRow(title: "App version", value: appVersionLabel)
+                settingsDivider
+                SettingsValueRow(title: "Environment version", value: environmentVersionLabel)
+                settingsDivider
                 Link(destination: URL(string: "https://github.com/pingdotgg/t3code")!) {
                     SettingsNavigationRow(
                         title: "Open source",
@@ -442,6 +446,18 @@ public struct SettingsView: View {
             ?? "T3 Code SwiftUI"
     }
 
+    private var appVersionLabel: String {
+        SettingsVersionMetadata.appVersionLabel(info: Bundle.main.infoDictionary)
+    }
+
+    private var environmentVersionLabel: String {
+        let environment = model.snapshot.environments.first(where: \.isActive)
+        return SettingsVersionMetadata.environmentVersionLabel(
+            hasActiveEnvironment: environment != nil,
+            serverVersion: environment?.serverVersion
+        )
+    }
+
     private var canSave: Bool {
         !isSaving && settings != model.snapshot.settings
     }
@@ -533,6 +549,27 @@ public struct SettingsView: View {
                 saveErrorMessage = model.errorMessage ?? "Settings could not be saved."
             }
         }
+    }
+}
+
+enum SettingsVersionMetadata {
+    static func appVersionLabel(info: [String: Any]?) -> String {
+        let version = nonemptyValue("CFBundleShortVersionString", info: info) ?? "?"
+        let build = nonemptyValue("CFBundleVersion", info: info) ?? "?"
+        return "\(version) (\(build))"
+    }
+
+    static func environmentVersionLabel(
+        hasActiveEnvironment: Bool,
+        serverVersion: String?
+    ) -> String {
+        guard hasActiveEnvironment else { return "Not connected" }
+        return serverVersion.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown"
+    }
+
+    private static func nonemptyValue(_ key: String, info: [String: Any]?) -> String? {
+        guard let value = info?[key] as? String, !value.isEmpty else { return nil }
+        return value
     }
 }
 
