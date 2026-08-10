@@ -161,7 +161,7 @@ it.effect("uses stable diagnostics for every parsed non-repository command", () 
 
     assert.deepStrictEqual(commands, [
       { args: ["status", "--porcelain=2", "--branch"], lcAll: "C" },
-      { args: ["rev-parse", "--abbrev-ref", "HEAD"], lcAll: "C" },
+      { args: ["branch", "--show-current"], lcAll: "C" },
       { args: ["rev-parse", "--git-common-dir"], lcAll: "C" },
     ]);
   }).pipe(Effect.provide(layer));
@@ -322,6 +322,36 @@ it.effect("coalesces concurrent ref pages into one repository snapshot", () =>
       );
     }),
   ).pipe(Effect.provide(ServerConfigLayer.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
+
+it.effect("exposes shared ref snapshot invalidation for raw Git mutation services", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+
+      const initialRefs = yield* driver.listRefs({ cwd, refresh: true });
+      assert.equal(
+        initialRefs.refs.some((ref) => ref.name === "feature/raw-panel"),
+        false,
+      );
+
+      yield* git(cwd, ["branch", "feature/raw-panel"]);
+      const cachedRefs = yield* driver.listRefs({ cwd });
+      assert.equal(
+        cachedRefs.refs.some((ref) => ref.name === "feature/raw-panel"),
+        false,
+      );
+
+      yield* driver.invalidateRefs(cwd);
+      const invalidatedRefs = yield* driver.listRefs({ cwd });
+      assert.equal(
+        invalidatedRefs.refs.some((ref) => ref.name === "feature/raw-panel"),
+        true,
+      );
+    }),
+  ).pipe(Effect.provide(TestLayer)),
 );
 
 it.effect("retries an in-flight ref snapshot invalidated by a mutation", () =>
@@ -1001,6 +1031,51 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("reports an unborn branch when its configured remote repository is unavailable", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const unavailableRemoteParent = yield* makeTmpDir("git-vcs-driver-missing-remote-");
+        const pathService = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* driver.initRepo({ cwd });
+        yield* git(cwd, [
+          "remote",
+          "add",
+          "origin",
+          pathService.join(unavailableRemoteParent, "not-created.git"),
+        ]);
+        const branch = yield* git(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+
+        const status = yield* driver.statusDetailsRemote(cwd);
+
+        assert.equal(status.isRepo, true);
+        assert.equal(status.branch, branch);
+        assert.equal(status.hasUpstream, false);
+        assert.equal(status.aheadCount, 0);
+        assert.equal(status.behindCount, 0);
+      }),
+    );
+
+    it.effect("reports an unborn branch when its remote exists without an uploaded branch", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-vcs-driver-empty-remote-");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* driver.initRepo({ cwd });
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        const branch = yield* git(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+
+        const status = yield* driver.statusDetailsRemote(cwd);
+
+        assert.equal(status.isRepo, true);
+        assert.equal(status.branch, branch);
+        assert.equal(status.hasUpstream, false);
+        assert.equal(status.aheadCount, 0);
+        assert.equal(status.behindCount, 0);
+      }),
+    );
+
     it.effect("can read cached remote divergence without fetching upstream", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -1286,6 +1361,63 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
         assert.equal(
           refs.refs.find((refName) => refName.name === "feature/renamed")?.current,
           true,
+        );
+      }),
+    );
+
+    it.effect("creates a suffixed tracking branch for colliding remote refs", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const origin = yield* makeTmpDir("git-vcs-driver-origin-");
+        const upstream = yield* makeTmpDir("git-vcs-driver-upstream-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(origin, ["init", "--bare"]);
+        yield* git(upstream, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", origin]);
+        yield* git(cwd, ["remote", "add", "upstream", upstream]);
+        yield* git(cwd, ["push", "origin", `${initialBranch}:refs/heads/release`]);
+        yield* git(cwd, ["push", "upstream", `${initialBranch}:refs/heads/release`]);
+        yield* git(cwd, ["fetch", "origin"]);
+        yield* git(cwd, ["fetch", "upstream"]);
+        yield* git(cwd, ["checkout", "-b", "release", "--track", "upstream/release"]);
+        yield* git(cwd, ["checkout", initialBranch]);
+
+        const result = yield* (yield* GitVcsDriver.GitVcsDriver).switchRef({
+          cwd,
+          refName: "origin/release",
+        });
+
+        assert.equal(result.refName, "release-1");
+        assert.equal(yield* git(cwd, ["branch", "--show-current"]), "release-1");
+        assert.equal(
+          yield* git(cwd, ["rev-parse", "--abbrev-ref", "@{upstream}"]),
+          "origin/release",
+        );
+      }),
+    );
+
+    it.effect("derives tracking branches from slashful remote names", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const slashfulRemote = yield* makeTmpDir("git-vcs-driver-slashful-remote-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(slashfulRemote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "my-org/upstream", slashfulRemote]);
+        yield* git(cwd, ["push", "my-org/upstream", `${initialBranch}:refs/heads/effect-atom`]);
+        yield* git(cwd, ["fetch", "my-org/upstream"]);
+        yield* git(cwd, ["checkout", "-b", "effect-atom"]);
+        yield* git(cwd, ["checkout", initialBranch]);
+
+        const result = yield* (yield* GitVcsDriver.GitVcsDriver).switchRef({
+          cwd,
+          refName: "my-org/upstream/effect-atom",
+        });
+
+        assert.equal(result.refName, "effect-atom-1");
+        assert.equal(yield* git(cwd, ["branch", "--show-current"]), "effect-atom-1");
+        assert.equal(
+          yield* git(cwd, ["rev-parse", "--abbrev-ref", "@{upstream}"]),
+          "my-org/upstream/effect-atom",
         );
       }),
     );

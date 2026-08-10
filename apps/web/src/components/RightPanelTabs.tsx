@@ -1,12 +1,23 @@
 import type { ContextMenuItem, PreviewSessionSnapshot } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
-import { Bot, FileDiff, Files, Globe2, Plus, TerminalSquare, X } from "lucide-react";
+import {
+  Bot,
+  FileDiff,
+  Files,
+  GitBranch,
+  Globe2,
+  type LucideIcon,
+  Plus,
+  TerminalSquare,
+  X,
+} from "lucide-react";
 import {
   type MouseEvent as ReactMouseEvent,
   type ReactElement,
   type ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -44,10 +55,12 @@ interface RightPanelTabsProps {
   onAddTerminal: () => void;
   onAddDiff: () => void;
   onAddFiles: () => void;
+  onAddSourceControl: () => void;
   onAddAgents: () => void;
   browserAvailable: boolean;
   diffAvailable: boolean;
   filesAvailable: boolean;
+  sourceControlAvailable: boolean;
   /** Running + waiting subagents; badges the Agents card in the empty state. */
   liveAgentCount: number;
   children: ReactNode;
@@ -57,9 +70,129 @@ const SURFACE_DISABLED_REASONS = {
   browser: "Browser previews are only available in the T3 Code desktop app.",
   files: "Files are only available when a project is open.",
   diff: "Diff is only available for server threads in Git repositories.",
+  sourceControl: "Version Control is only available when a project is open in a Git repository.",
 } as const;
 
+type AddPanelSurfaceId = "source-control" | "browser" | "terminal" | "files" | "diff" | "agents";
+
+type AddPanelSurfaceAction = {
+  readonly id: AddPanelSurfaceId;
+  readonly label: string;
+  readonly description: string;
+  readonly icon: LucideIcon;
+  readonly available: boolean;
+  readonly disabledReason?: string;
+  readonly onClick: () => void;
+  readonly badgeCount: number;
+};
+
 type TabContextMenuAction = "copy-path" | "close" | "close-others" | "close-to-right" | "close-all";
+
+type AddPanelSurfaceActionProps = Pick<
+  RightPanelTabsProps,
+  | "onAddBrowser"
+  | "onAddTerminal"
+  | "onAddDiff"
+  | "onAddFiles"
+  | "onAddSourceControl"
+  | "onAddAgents"
+  | "browserAvailable"
+  | "diffAvailable"
+  | "filesAvailable"
+  | "sourceControlAvailable"
+  | "liveAgentCount"
+>;
+
+export const ADD_SURFACE_EMPTY_STATE_ORDER: readonly AddPanelSurfaceId[] = [
+  "source-control",
+  "browser",
+  "terminal",
+  "files",
+  "diff",
+  "agents",
+];
+
+export const ADD_SURFACE_MENU_ORDER: readonly AddPanelSurfaceId[] = [
+  "browser",
+  "terminal",
+  "files",
+  "diff",
+  "agents",
+  "source-control",
+];
+
+function buildAddSurfaceActionMap(
+  props: AddPanelSurfaceActionProps,
+): Readonly<Record<AddPanelSurfaceId, AddPanelSurfaceAction>> {
+  return {
+    "source-control": {
+      id: "source-control",
+      label: "Version Control",
+      description: "Review repository changes and sync state.",
+      icon: GitBranch,
+      available: props.sourceControlAvailable,
+      disabledReason: SURFACE_DISABLED_REASONS.sourceControl,
+      onClick: props.onAddSourceControl,
+      badgeCount: 0,
+    },
+    browser: {
+      id: "browser",
+      label: "Browser",
+      description: "Open a local app or URL.",
+      icon: Globe2,
+      available: props.browserAvailable,
+      disabledReason: SURFACE_DISABLED_REASONS.browser,
+      onClick: props.onAddBrowser,
+      badgeCount: 0,
+    },
+    terminal: {
+      id: "terminal",
+      label: "Terminal",
+      description: "Start a shell in this workspace.",
+      icon: TerminalSquare,
+      available: true,
+      onClick: props.onAddTerminal,
+      badgeCount: 0,
+    },
+    files: {
+      id: "files",
+      label: "Files",
+      description: "Browse and read workspace files.",
+      icon: Files,
+      available: props.filesAvailable,
+      disabledReason: SURFACE_DISABLED_REASONS.files,
+      onClick: props.onAddFiles,
+      badgeCount: 0,
+    },
+    diff: {
+      id: "diff",
+      label: "Diff",
+      description: "Review changes in this thread.",
+      icon: FileDiff,
+      available: props.diffAvailable,
+      disabledReason: SURFACE_DISABLED_REASONS.diff,
+      onClick: props.onAddDiff,
+      badgeCount: 0,
+    },
+    agents: {
+      id: "agents",
+      label: "Agents",
+      description: "Watch subagents and workflows run.",
+      icon: Bot,
+      available: true,
+      onClick: props.onAddAgents,
+      badgeCount: props.liveAgentCount,
+    },
+  };
+}
+
+export function buildAddSurfaceActions(
+  props: AddPanelSurfaceActionProps,
+  order: readonly AddPanelSurfaceId[] = ADD_SURFACE_EMPTY_STATE_ORDER,
+): readonly AddPanelSurfaceAction[] {
+  const actions = buildAddSurfaceActionMap(props);
+  return order.map((id) => actions[id]);
+}
 
 function DisabledReasonTooltip(props: { reason: string; trigger: ReactElement }) {
   return (
@@ -72,7 +205,7 @@ function DisabledReasonTooltip(props: { reason: string; trigger: ReactElement })
 
 function SurfaceMenuItem(props: {
   available: boolean;
-  disabledReason?: string;
+  disabledReason: string | undefined;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -89,65 +222,7 @@ function SurfaceMenuItem(props: {
   return <DisabledReasonTooltip reason={props.disabledReason} trigger={item} />;
 }
 
-function RightPanelEmptyState(props: {
-  onAddBrowser: () => void;
-  onAddTerminal: () => void;
-  onAddDiff: () => void;
-  onAddFiles: () => void;
-  onAddAgents: () => void;
-  browserAvailable: boolean;
-  diffAvailable: boolean;
-  filesAvailable: boolean;
-  liveAgentCount: number;
-}) {
-  const actions = [
-    {
-      label: "Browser",
-      description: "Open a local app or URL.",
-      icon: Globe2,
-      available: props.browserAvailable,
-      disabledReason: SURFACE_DISABLED_REASONS.browser,
-      onClick: props.onAddBrowser,
-      badgeCount: 0,
-    },
-    {
-      label: "Terminal",
-      description: "Start a shell in this workspace.",
-      icon: TerminalSquare,
-      available: true,
-      disabledReason: null,
-      onClick: props.onAddTerminal,
-      badgeCount: 0,
-    },
-    {
-      label: "Files",
-      description: "Browse and read workspace files.",
-      icon: Files,
-      available: props.filesAvailable,
-      disabledReason: SURFACE_DISABLED_REASONS.files,
-      onClick: props.onAddFiles,
-      badgeCount: 0,
-    },
-    {
-      label: "Diff",
-      description: "Review changes in this thread.",
-      icon: FileDiff,
-      available: props.diffAvailable,
-      disabledReason: SURFACE_DISABLED_REASONS.diff,
-      onClick: props.onAddDiff,
-      badgeCount: 0,
-    },
-    {
-      label: "Agents",
-      description: "Watch subagents and workflows run.",
-      icon: Bot,
-      available: true,
-      disabledReason: null,
-      onClick: props.onAddAgents,
-      badgeCount: props.liveAgentCount,
-    },
-  ] as const;
-
+function RightPanelEmptyState(props: { actions: readonly AddPanelSurfaceAction[] }) {
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center p-6">
       <div className="w-full max-w-xl">
@@ -158,7 +233,7 @@ function RightPanelEmptyState(props: {
           </p>
         </div>
         <div className="grid grid-cols-2 gap-2">
-          {actions.map((action) => {
+          {props.actions.map((action) => {
             const Icon = action.icon;
             const content = (
               <>
@@ -182,7 +257,7 @@ function RightPanelEmptyState(props: {
             if (action.available) {
               return (
                 <button
-                  key={action.label}
+                  key={action.id}
                   type="button"
                   onClick={action.onClick}
                   className="cursor-pointer flex min-h-28 w-full flex-col items-start rounded-lg border border-border/80 bg-card p-4 text-left transition hover:border-border hover:bg-accent/60 dark:border-transparent dark:shadow-none dark:inset-ring-1 dark:inset-ring-white/5"
@@ -191,20 +266,26 @@ function RightPanelEmptyState(props: {
                 </button>
               );
             }
-            const disabledCard = (
+            const disabledCard = (className?: string) => (
               <button
                 type="button"
-                className="flex min-h-28 w-full cursor-not-allowed flex-col items-start rounded-lg border border-border/80 bg-card p-4 text-left opacity-40 dark:border-transparent dark:shadow-none dark:inset-ring-1 dark:inset-ring-white/5"
-                aria-disabled="true"
+                disabled
+                className={cn(
+                  "flex min-h-28 w-full cursor-not-allowed flex-col items-start rounded-lg border border-border/80 bg-card p-4 text-left opacity-40 dark:border-transparent dark:shadow-none dark:inset-ring-1 dark:inset-ring-white/5",
+                  className,
+                )}
               >
                 {content}
               </button>
             );
+            if (!action.disabledReason) {
+              return <div key={action.id}>{disabledCard()}</div>;
+            }
             return (
               <DisabledReasonTooltip
-                key={action.label}
+                key={action.id}
                 reason={action.disabledReason}
-                trigger={disabledCard}
+                trigger={<span className="block w-full">{disabledCard()}</span>}
               />
             );
           })}
@@ -231,6 +312,8 @@ function surfaceTitle(
         terminalLabelsById.get(surface.activeTerminalId) ??
         getTerminalLabel(surface.activeTerminalId)
       );
+    case "source-control":
+      return "Version Control";
     case "agents":
       return "Agents";
     case "preview": {
@@ -292,6 +375,8 @@ function SurfaceIcon({
       );
     case "terminal":
       return <TerminalSquare className="size-3 shrink-0" />;
+    case "source-control":
+      return <GitBranch className="size-3 shrink-0" />;
     case "agents":
       return <Bot className="size-3 shrink-0" />;
   }
@@ -301,6 +386,36 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const { resolvedTheme } = useTheme();
   const tabListRef = useRef<HTMLDivElement>(null);
+  const emptyStateActions = useMemo(
+    () => buildAddSurfaceActions(props, ADD_SURFACE_EMPTY_STATE_ORDER),
+    [
+      props.browserAvailable,
+      props.diffAvailable,
+      props.filesAvailable,
+      props.sourceControlAvailable,
+      props.onAddBrowser,
+      props.onAddDiff,
+      props.onAddFiles,
+      props.onAddAgents,
+      props.onAddSourceControl,
+      props.onAddTerminal,
+    ],
+  );
+  const menuActions = useMemo(
+    () => buildAddSurfaceActions(props, ADD_SURFACE_MENU_ORDER),
+    [
+      props.browserAvailable,
+      props.diffAvailable,
+      props.filesAvailable,
+      props.sourceControlAvailable,
+      props.onAddBrowser,
+      props.onAddDiff,
+      props.onAddFiles,
+      props.onAddAgents,
+      props.onAddSourceControl,
+      props.onAddTerminal,
+    ],
+  );
 
   const handleTabContextMenu = useCallback(
     async (event: ReactMouseEvent, surface: RightPanelSurface) => {
@@ -466,38 +581,20 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                   <Plus className="size-3.5" />
                 </MenuTrigger>
                 <MenuPopup align="start" side="bottom" sideOffset={6} className="min-w-44">
-                  <SurfaceMenuItem
-                    available={props.browserAvailable}
-                    disabledReason={SURFACE_DISABLED_REASONS.browser}
-                    onClick={props.onAddBrowser}
-                  >
-                    <Globe2 />
-                    Browser
-                  </SurfaceMenuItem>
-                  <SurfaceMenuItem available onClick={props.onAddTerminal}>
-                    <TerminalSquare />
-                    Terminal
-                  </SurfaceMenuItem>
-                  <SurfaceMenuItem
-                    available={props.filesAvailable}
-                    disabledReason={SURFACE_DISABLED_REASONS.files}
-                    onClick={props.onAddFiles}
-                  >
-                    <Files />
-                    Files
-                  </SurfaceMenuItem>
-                  <SurfaceMenuItem
-                    available={props.diffAvailable}
-                    disabledReason={SURFACE_DISABLED_REASONS.diff}
-                    onClick={props.onAddDiff}
-                  >
-                    <FileDiff />
-                    Diff
-                  </SurfaceMenuItem>
-                  <SurfaceMenuItem available onClick={props.onAddAgents}>
-                    <Bot />
-                    Agents
-                  </SurfaceMenuItem>
+                  {menuActions.map((action) => {
+                    const Icon = action.icon;
+                    return (
+                      <SurfaceMenuItem
+                        key={action.id}
+                        available={action.available}
+                        disabledReason={action.disabledReason}
+                        onClick={action.onClick}
+                      >
+                        <Icon />
+                        {action.label}
+                      </SurfaceMenuItem>
+                    );
+                  })}
                 </MenuPopup>
               </Menu>
             ) : null}
@@ -507,17 +604,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       </div>
       <div className="flex min-h-0 flex-1 flex-col" data-right-panel-surface-content>
         {props.activeSurfaceId === null ? (
-          <RightPanelEmptyState
-            onAddBrowser={props.onAddBrowser}
-            onAddTerminal={props.onAddTerminal}
-            onAddDiff={props.onAddDiff}
-            onAddFiles={props.onAddFiles}
-            onAddAgents={props.onAddAgents}
-            browserAvailable={props.browserAvailable}
-            diffAvailable={props.diffAvailable}
-            filesAvailable={props.filesAvailable}
-            liveAgentCount={props.liveAgentCount}
-          />
+          <RightPanelEmptyState actions={emptyStateActions} />
         ) : (
           props.children
         )}
