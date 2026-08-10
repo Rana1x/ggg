@@ -48,6 +48,90 @@ struct PlatformDeepLinkTests {
     }
 
     @Test
+    func resolvesLoopbackWebThreadLinksTappedInApp() throws {
+        for value in [
+            "http://127.0.0.1:3773/environment-1/thread-7",
+            "http://127.12.34.56:3773/environment-1/thread-7",
+            "http://localhost:3773/environment-1/thread-7",
+            "http://[::1]:3773/environment-1/thread-7",
+        ] {
+            #expect(
+                try PlatformDeepLinkParser.parseInAppLink(
+                    try #require(URL(string: value)),
+                    knownEnvironmentIDs: ["environment-1"]
+                )
+                    == .thread(environmentID: "environment-1", threadID: "thread-7")
+            )
+        }
+    }
+
+    @Test
+    func resolvesElectronThreadLinksTappedInApp() throws {
+        #expect(
+            try PlatformDeepLinkParser.parseInAppLink(
+                try #require(URL(string: "t3code://app/environment-1/thread-7")),
+                knownEnvironmentIDs: ["environment-1"]
+            ) == .thread(environmentID: "environment-1", threadID: "thread-7")
+        )
+        #expect(
+            try PlatformDeepLinkParser.parseInAppLink(
+                try #require(URL(string: "t3code-dev://app/environment-1/thread-7")),
+                knownEnvironmentIDs: ["environment-1"]
+            ) == .thread(environmentID: "environment-1", threadID: "thread-7")
+        )
+    }
+
+    @Test
+    func resolvesEnvironmentlessNativeThreadLinkWhenOnlyOneEnvironmentIsKnown() throws {
+        #expect(
+            try PlatformDeepLinkParser.parseInAppLink(
+                "t3code-swiftui://threads?thread=thread-7",
+                knownEnvironmentIDs: ["environment-1"]
+            ) == .thread(environmentID: "environment-1", threadID: "thread-7")
+        )
+    }
+
+    @Test
+    func leavesOrdinaryWebLinksForTheSystem() {
+        for value in [
+            "https://example.com/environment/thread",
+            "http://127.example.com/environment/thread",
+        ] {
+            #expect(throws: PlatformDeepLinkError.unsupportedURL) {
+                try PlatformDeepLinkParser.parseInAppLink(
+                    value,
+                    knownEnvironmentIDs: ["environment"]
+                )
+            }
+        }
+    }
+
+    @Test
+    func rejectsInAppLinksOutsideKnownThreadRoutes() {
+        for value in [
+            "t3code://connect?url=ws%3A%2F%2Fhost.example&token=secret",
+            "http://localhost:3773/settings/general",
+            "t3code://app/unknown/thread-7",
+        ] {
+            #expect(throws: PlatformDeepLinkError.unsupportedURL) {
+                try PlatformDeepLinkParser.parseInAppLink(
+                    value,
+                    knownEnvironmentIDs: ["environment-1"]
+                )
+            }
+        }
+        #expect(PlatformDeepLinkParser.claimsInAppURL(
+            URL(string: "t3code-swiftui://connect?endpoint=https://attacker.example")!
+        ))
+        #expect(PlatformDeepLinkParser.claimsInAppURL(
+            URL(string: "https://app.t3.codes/connect?endpoint=https://attacker.example")!
+        ))
+        #expect(!PlatformDeepLinkParser.claimsInAppURL(
+            URL(string: "https://example.com/connect")!
+        ))
+    }
+
+    @Test
     func rejectsUntrustedWebNavigationRoute() {
         #expect(throws: PlatformDeepLinkError.unsupportedURL) {
             try PlatformDeepLinkParser.parse("https://malicious.example/threads/env/thread")

@@ -29,6 +29,20 @@ struct PlatformRootView: View {
         .onOpenURL { url in
             handle(url: url, letOnboardingConfirmConnection: true)
         }
+        .environment(\.openURL, OpenURLAction { url in
+            do {
+                let route = try PlatformDeepLinkParser.parseInAppLink(
+                    url,
+                    knownEnvironmentIDs: Set(model.snapshot.environments.map(\.id))
+                )
+                handle(route)
+                return .handled
+            } catch {
+                return PlatformDeepLinkParser.claimsInAppURL(url)
+                    ? .discarded
+                    : .systemAction(url)
+            }
+        })
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             guard let url = activity.webpageURL else { return }
             handle(url: url, letOnboardingConfirmConnection: false)

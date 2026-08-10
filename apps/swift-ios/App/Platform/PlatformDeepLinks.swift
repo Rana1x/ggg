@@ -83,6 +83,9 @@ enum PlatformDeepLinkError: LocalizedError, Equatable {
 }
 
 enum PlatformDeepLinkParser {
+    private static let t3Schemes: Set<String> = [
+        "t3", "t3code", "t3code-dev", "t3code-swiftui", "t3code-swiftui-dev",
+    ]
     private static let trustedWebHosts: Set<String> = [
         "app.t3.codes",
         "t3.codes",
@@ -97,7 +100,7 @@ enum PlatformDeepLinkParser {
         }
 
         let query = queryValues(components.queryItems ?? [])
-        if ["t3", "t3code", "t3code-swiftui", "t3code-swiftui-dev"].contains(scheme) {
+        if t3Schemes.contains(scheme) {
             let segments = customSchemeSegments(components)
             if isConnectionRoute(segments: segments, query: query) {
                 return try connectionRoute(url)
@@ -137,6 +140,61 @@ enum PlatformDeepLinkParser {
             throw PlatformDeepLinkError.unsupportedURL
         }
         return try parse(url)
+    }
+
+    /// Resolves links tapped inside the app. In addition to normal deep links,
+    /// chat can contain a thread URL copied from the web or Electron client.
+    /// A loopback URL points back at the machine that rendered the message, not
+    /// at the phone, so translate its route locally instead of opening Safari.
+    static func parseInAppLink(
+        _ url: URL,
+        knownEnvironmentIDs: Set<String>
+    ) throws -> PlatformRoute {
+        let route: PlatformRoute
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let scheme = components.scheme?.lowercased() {
+            if t3Schemes.contains(scheme) {
+                route = if components.host?.lowercased() == "app" {
+                    try webThreadRoute(components)
+                } else {
+                    try parse(url)
+                }
+                return try validatedInAppThreadRoute(route, knownEnvironmentIDs: knownEnvironmentIDs)
+            }
+
+            if ["http", "https"].contains(scheme),
+               let host = components.host?.lowercased(),
+               isLoopbackHost(host) {
+                route = try webThreadRoute(components)
+                return try validatedInAppThreadRoute(route, knownEnvironmentIDs: knownEnvironmentIDs)
+            }
+
+            if ["http", "https"].contains(scheme) {
+                route = try parse(url)
+                return try validatedInAppThreadRoute(route, knownEnvironmentIDs: knownEnvironmentIDs)
+            }
+        }
+
+        throw PlatformDeepLinkError.unsupportedURL
+    }
+
+    static func claimsInAppURL(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased() else { return false }
+        if t3Schemes.contains(scheme) { return true }
+        guard ["http", "https"].contains(scheme),
+              let host = components.host?.lowercased() else { return false }
+        return trustedWebHosts.contains(host) || isLoopbackHost(host)
+    }
+
+    static func parseInAppLink(
+        _ value: String,
+        knownEnvironmentIDs: Set<String>
+    ) throws -> PlatformRoute {
+        guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw PlatformDeepLinkError.unsupportedURL
+        }
+        return try parseInAppLink(url, knownEnvironmentIDs: knownEnvironmentIDs)
     }
 
     private static func navigationRoute(
@@ -212,6 +270,48 @@ enum PlatformDeepLinkParser {
             throw PlatformDeepLinkError.missingIdentifier
         }
         return (try queryEnvironment.map(validatedIdentifier), try validatedIdentifier(destination))
+    }
+
+    private static func webThreadRoute(_ components: URLComponents) throws -> PlatformRoute {
+        let segments = pathSegments(components.percentEncodedPath)
+        guard segments.count >= 2 else {
+            throw PlatformDeepLinkError.unsupportedURL
+        }
+        return .thread(
+            environmentID: try validatedIdentifier(segments[0]),
+            threadID: try validatedIdentifier(segments[1])
+        )
+    }
+
+    private static func validatedInAppThreadRoute(
+        _ route: PlatformRoute,
+        knownEnvironmentIDs: Set<String>
+    ) throws -> PlatformRoute {
+        switch route {
+        case let .thread(environmentID?, _):
+            guard knownEnvironmentIDs.contains(environmentID) else {
+                throw PlatformDeepLinkError.unsupportedURL
+            }
+            return route
+        case let .thread(nil, threadID):
+            guard knownEnvironmentIDs.count == 1,
+                  let environmentID = knownEnvironmentIDs.first else {
+                throw PlatformDeepLinkError.unsupportedURL
+            }
+            return .thread(environmentID: environmentID, threadID: threadID)
+        default:
+            throw PlatformDeepLinkError.unsupportedURL
+        }
+    }
+
+    private static func isLoopbackHost(_ host: String) -> Bool {
+        if host == "localhost" || host == "::1" || host == "[::1]" {
+            return true
+        }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4
+            && octets.first == "127"
+            && octets.allSatisfy { UInt8($0) != nil }
     }
 
     private static func connectionRoute(_ url: URL) throws -> PlatformRoute {
