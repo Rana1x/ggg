@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/unstable/process";
 import { expect } from "vite-plus/test";
 import type {
@@ -25,6 +26,7 @@ import {
   GitCommandError,
   ProviderDriverKind,
   ProviderInstanceId,
+  type SourceControlProviderKind,
   TextGenerationError,
 } from "@t3tools/contracts";
 import * as GitHubCli from "../sourceControl/GitHubCli.ts";
@@ -618,6 +620,7 @@ function makeManager(input?: {
   textGeneration?: Partial<FakeGitTextGeneration>;
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
+  sourceControlProviderKind?: SourceControlProviderKind | (() => SourceControlProviderKind);
 }) {
   const { service: gitHubCli, ghCalls } = createGitHubCliWithFakeGh(input?.ghScenario);
   const textGeneration = createTextGeneration(input?.textGeneration);
@@ -635,14 +638,22 @@ function makeManager(input?: {
   const sourceControlRegistryLayer = Layer.effect(
     SourceControlProviderRegistry.SourceControlProviderRegistry,
     GitHubSourceControlProvider.make.pipe(
-      Effect.map((provider) =>
-        SourceControlProviderRegistry.SourceControlProviderRegistry.of({
-          get: () => Effect.succeed(provider),
-          resolveHandle: () => Effect.succeed({ provider, context: null }),
-          resolve: () => Effect.succeed(provider),
+      Effect.map((provider) => {
+        const sourceControlProvider = () => ({
+          ...provider,
+          kind:
+            typeof input?.sourceControlProviderKind === "function"
+              ? input.sourceControlProviderKind()
+              : (input?.sourceControlProviderKind ?? provider.kind),
+        });
+        return SourceControlProviderRegistry.SourceControlProviderRegistry.of({
+          get: () => Effect.sync(sourceControlProvider),
+          resolveHandle: () =>
+            Effect.sync(() => ({ provider: sourceControlProvider(), context: null })),
+          resolve: () => Effect.sync(sourceControlProvider),
           discover: Effect.succeed([]),
-        }),
-      ),
+        });
+      }),
       Effect.provide(Layer.succeed(GitHubCli.GitHubCli, gitHubCli)),
     ),
   );
@@ -914,6 +925,197 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
         aheadOfDefaultCount: 0,
         pr: null,
       });
+    }),
+  );
+
+  it.effect("status skips the PR lookup for repositories without remotes", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const { manager, ghCalls } = yield* makeManager({
+        sourceControlProviderKind: "unknown",
+      });
+
+      const status = yield* manager.status({ cwd: repoDir });
+
+      expect(status.isRepo).toBe(true);
+      expect(status.hasPrimaryRemote).toBe(false);
+      expect(status.pr).toBeNull();
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(0);
+    }),
+  );
+
+  it.effect("status retries an unknown provider on the short PR lookup cadence", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/provider-refinement"]);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/provider-refinement"]);
+
+      let providerKind: SourceControlProviderKind = "unknown";
+      const existingPr = {
+        number: 411,
+        title: "Provider refinement PR",
+        url: "https://github.com/pingdotgg/t3code/pull/411",
+        baseRefName: "main",
+        headRefName: "feature/provider-refinement",
+      };
+      const { manager, ghCalls } = yield* makeManager({
+        sourceControlProviderKind: () => providerKind,
+        ghScenario: {
+          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          prListSequence: [JSON.stringify([existingPr])],
+        },
+      });
+
+      const first = yield* manager.status({ cwd: repoDir });
+      expect(first.pr).toBeNull();
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(0);
+
+      providerKind = "github";
+      yield* manager.invalidateRemoteStatus(repoDir);
+
+      const cached = yield* manager.status({ cwd: repoDir });
+      expect(cached.pr).toBeNull();
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(0);
+
+      yield* TestClock.adjust(Duration.seconds(20));
+
+      const second = yield* manager.status({ cwd: repoDir });
+      expect(second.pr?.number).toBe(411);
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(1);
+    }),
+  );
+
+  it.effect("status caps unknown-provider backoff at the healthy PR lookup cadence", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/provider-backoff-cap"]);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/provider-backoff-cap"]);
+
+      let providerKind: SourceControlProviderKind = "unknown";
+      const existingPr = {
+        number: 413,
+        title: "Provider backoff cap PR",
+        url: "https://github.com/pingdotgg/t3code/pull/413",
+        baseRefName: "main",
+        headRefName: "feature/provider-backoff-cap",
+      };
+      const { manager, ghCalls } = yield* makeManager({
+        sourceControlProviderKind: () => providerKind,
+        ghScenario: {
+          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          prListSequence: [JSON.stringify([existingPr])],
+        },
+      });
+
+      expect((yield* manager.status({ cwd: repoDir })).pr).toBeNull();
+      yield* TestClock.adjust(Duration.seconds(20));
+      expect((yield* manager.status({ cwd: repoDir })).pr).toBeNull();
+      yield* TestClock.adjust(Duration.seconds(40));
+      expect((yield* manager.status({ cwd: repoDir })).pr).toBeNull();
+      yield* TestClock.adjust(Duration.seconds(80));
+      expect((yield* manager.status({ cwd: repoDir })).pr).toBeNull();
+
+      providerKind = "github";
+      yield* TestClock.adjust(Duration.seconds(119));
+
+      expect((yield* manager.status({ cwd: repoDir })).pr).toBeNull();
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(0);
+
+      yield* TestClock.adjust(Duration.seconds(1));
+
+      const discovered = yield* manager.status({ cwd: repoDir });
+      expect(discovered.pr?.number).toBe(413);
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(1);
+    }),
+  );
+
+  it.effect("status keeps the PR failure backoff through an unknown provider result", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/provider-backoff"]);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/provider-backoff"]);
+
+      let providerKind: SourceControlProviderKind = "github";
+      const { manager, ghCalls } = yield* makeManager({
+        sourceControlProviderKind: () => providerKind,
+        ghScenario: {
+          failWith: new GitHubCli.GitHubCliUnavailableError({
+            command: "gh",
+            cwd: repoDir,
+            cause: new Error("rate limited"),
+          }),
+        },
+      });
+
+      const first = yield* manager.status({ cwd: repoDir });
+      expect(first.pr).toBeNull();
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(1);
+
+      providerKind = "unknown";
+      yield* TestClock.adjust(Duration.seconds(20));
+
+      const unknown = yield* manager.status({ cwd: repoDir });
+      expect(unknown.pr).toBeNull();
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(1);
+
+      providerKind = "github";
+      yield* TestClock.adjust(Duration.seconds(20));
+
+      const stillBackedOff = yield* manager.status({ cwd: repoDir });
+      expect(stillBackedOff.pr).toBeNull();
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(1);
+
+      yield* TestClock.adjust(Duration.seconds(20));
+
+      const retried = yield* manager.status({ cwd: repoDir });
+      expect(retried.pr).toBeNull();
+      expect(ghCalls.filter((call) => call.startsWith("pr list "))).toHaveLength(2);
+    }),
+  );
+
+  it.effect("status keeps the last known PR while the provider is temporarily unknown", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/provider-hiccup"]);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/provider-hiccup"]);
+
+      let providerKind: SourceControlProviderKind = "github";
+      const existingPr = {
+        number: 412,
+        title: "Provider hiccup PR",
+        url: "https://github.com/pingdotgg/t3code/pull/412",
+        baseRefName: "main",
+        headRefName: "feature/provider-hiccup",
+      };
+      const { manager } = yield* makeManager({
+        sourceControlProviderKind: () => providerKind,
+        ghScenario: {
+          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          prListSequence: [JSON.stringify([existingPr])],
+        },
+      });
+
+      const first = yield* manager.status({ cwd: repoDir });
+      expect(first.pr?.number).toBe(412);
+
+      providerKind = "unknown";
+      yield* manager.invalidateStatus(repoDir);
+
+      const second = yield* manager.status({ cwd: repoDir });
+      expect(second.pr?.number).toBe(412);
     }),
   );
 
