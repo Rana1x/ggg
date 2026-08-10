@@ -54,7 +54,12 @@ public struct ThreadDetailView: View {
         .background(T3Colors.background)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(false)
+#if DEBUG
+        // Dev-build marker inside a thread: the whole title bar goes orange.
+        .t3NavigationChrome(background: T3Colors.warning)
+#else
         .t3NavigationChrome()
+#endif
         .toolbar {
             ToolbarItem(placement: .principal) {
                 threadHeaderTitle
