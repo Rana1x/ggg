@@ -174,8 +174,9 @@ public struct ThreadDetailView: View {
                 // duration; idle threads render a static status instead of
                 // waking every second forever.
                 Group {
-                    if currentThread.homeStatus == .working {
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                    if currentThread.homeStatus == .working,
+                       let startedAt = currentThread.workingStartedAt {
+                        TimelineView(.periodic(from: startedAt, by: 1)) { context in
                             headerStatus(at: context.date)
                         }
                     } else {
@@ -192,6 +193,11 @@ public struct ThreadDetailView: View {
         .frame(maxWidth: horizontalSizeClass == .compact ? 260 : 460, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+        .accessibilityAddTraits(
+            currentThread.homeStatus == .working && currentThread.workingStartedAt != nil
+                ? .updatesFrequently
+                : []
+        )
     }
 
     @ViewBuilder
@@ -212,6 +218,17 @@ public struct ThreadDetailView: View {
         .foregroundStyle(headerStatusColor)
         .lineLimit(1)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(headerStatusAccessibilityLabel(at: now))
+    }
+
+    private func headerStatusAccessibilityLabel(at now: Date) -> String {
+        if currentThread.homeStatus == .working {
+            guard let startedAt = currentThread.workingStartedAt else {
+                return "Agent is working"
+            }
+            return "Agent is working for \(HomeWorkingDuration.accessibility(since: startedAt, now: now))"
+        }
+        return currentThread.homeStatusLabel ?? "Ready"
     }
 
     private var threadActionsMenu: some View {
@@ -329,6 +346,9 @@ public struct ThreadDetailView: View {
                     activeSubagentCount: detail.activeSubagentCount,
                     backgroundWorkIsActive: detail.backgroundWorkIsActive,
                     isMonitoring: detail.thread.state == .monitoring,
+                    workingStartedAt: detail.thread.homeStatus == .working
+                        ? detail.thread.workingStartedAt
+                        : nil,
                     canLoadEarlier: detail.page?.hasMore == true,
                     isLoadingEarlier: detail.page?.isLoading == true,
                     onLoadEarlier: {
@@ -641,6 +661,7 @@ private struct FeatureTranscriptCollectionView: UIViewRepresentable {
     let activeSubagentCount: Int
     let backgroundWorkIsActive: Bool
     let isMonitoring: Bool
+    let workingStartedAt: Date?
     let canLoadEarlier: Bool
     let isLoadingEarlier: Bool
     let onLoadEarlier: () -> Void
@@ -676,6 +697,7 @@ private struct FeatureTranscriptCollectionView: UIViewRepresentable {
             activeSubagentCount: activeSubagentCount,
             backgroundWorkIsActive: backgroundWorkIsActive,
             isMonitoring: isMonitoring,
+            workingStartedAt: workingStartedAt,
             canLoadEarlier: canLoadEarlier,
             isLoadingEarlier: isLoadingEarlier,
             onLoadEarlier: onLoadEarlier,
@@ -726,6 +748,7 @@ private struct FeatureTranscriptCollectionView: UIViewRepresentable {
         private var currentActiveSubagentCount = 0
         private var currentBackgroundWorkIsActive = false
         private var currentIsMonitoring = false
+        private var currentWorkingStartedAt: Date?
         private var currentCanLoadEarlier = false
         private var currentIsLoadingEarlier = false
         private var markdownPrefetches: [String: MarkdownPrefetch] = [:]
@@ -756,7 +779,8 @@ private struct FeatureTranscriptCollectionView: UIViewRepresentable {
                         FeatureThreadWorkingIndicator(
                             activeSubagentCount: self?.currentActiveSubagentCount ?? 0,
                             backgroundWorkIsActive: self?.currentBackgroundWorkIsActive == true,
-                            isMonitoring: self?.currentIsMonitoring == true
+                            isMonitoring: self?.currentIsMonitoring == true,
+                            startedAt: self?.currentWorkingStartedAt
                         )
                     }
                     .margins(.all, 0)
@@ -800,6 +824,7 @@ private struct FeatureTranscriptCollectionView: UIViewRepresentable {
             activeSubagentCount: Int,
             backgroundWorkIsActive: Bool,
             isMonitoring: Bool,
+            workingStartedAt: Date?,
             canLoadEarlier: Bool,
             isLoadingEarlier: Bool,
             onLoadEarlier: @escaping () -> Void,
@@ -817,10 +842,11 @@ private struct FeatureTranscriptCollectionView: UIViewRepresentable {
             let workingDetailChanged = currentActiveSubagentCount != activeSubagentCount
                 || currentBackgroundWorkIsActive != backgroundWorkIsActive
                 || currentIsMonitoring != isMonitoring
+            let workingStartChanged = isWorking && currentWorkingStartedAt != workingStartedAt
             let loadEarlierChanged = currentCanLoadEarlier != canLoadEarlier
                 || currentIsLoadingEarlier != isLoadingEarlier
             guard threadChanged || typeSizeChanged || revisionChanged || workingChanged
-                || workingDetailChanged || loadEarlierChanged else { return }
+                || workingDetailChanged || workingStartChanged || loadEarlierChanged else { return }
 
             let incremental = !threadChanged
                 ? incrementalState(messages: messages, renderUpdate: renderUpdate)
@@ -838,10 +864,11 @@ private struct FeatureTranscriptCollectionView: UIViewRepresentable {
             currentActiveSubagentCount = activeSubagentCount
             currentBackgroundWorkIsActive = backgroundWorkIsActive
             currentIsMonitoring = isMonitoring
+            currentWorkingStartedAt = workingStartedAt
             currentCanLoadEarlier = canLoadEarlier
             currentIsLoadingEarlier = isLoadingEarlier
             guard threadChanged || idsChanged || !changedIDs.isEmpty || workingChanged
-                || workingDetailChanged || loadEarlierChanged else { return }
+                || workingDetailChanged || workingStartChanged || loadEarlierChanged else { return }
 
             if threadChanged {
                 cancelAllMarkdownPrefetches()
@@ -919,7 +946,7 @@ private struct FeatureTranscriptCollectionView: UIViewRepresentable {
                snapshot.indexOfItem(FeatureTranscriptCollectionView.loadEarlierID) != nil {
                 reconfiguredIDs.append(FeatureTranscriptCollectionView.loadEarlierID)
             }
-            if workingDetailChanged,
+            if workingDetailChanged || (workingStartChanged && !workingChanged),
                snapshot.indexOfItem(FeatureTranscriptCollectionView.workingIndicatorID) != nil {
                 reconfiguredIDs.append(FeatureTranscriptCollectionView.workingIndicatorID)
             }
@@ -1205,6 +1232,7 @@ private struct FeatureThreadWorkingIndicator: View {
     let activeSubagentCount: Int
     let backgroundWorkIsActive: Bool
     let isMonitoring: Bool
+    let startedAt: Date?
 
     private var title: String {
         if isMonitoring {
@@ -1224,6 +1252,24 @@ private struct FeatureThreadWorkingIndicator: View {
     }
 
     var body: some View {
+        // The per-second timeline only exists while a start date is known;
+        // without one the row stays static instead of waking every second.
+        if let startedAt {
+            TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                content(
+                    duration: HomeWorkingDuration.compact(since: startedAt, now: context.date),
+                    accessibilityDuration: HomeWorkingDuration.accessibility(
+                        since: startedAt,
+                        now: context.date
+                    )
+                )
+            }
+        } else {
+            content(duration: nil, accessibilityDuration: nil)
+        }
+    }
+
+    private func content(duration: String?, accessibilityDuration: String?) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "circle.dotted")
                 .font(.system(size: 17, weight: .semibold))
@@ -1231,9 +1277,18 @@ private struct FeatureThreadWorkingIndicator: View {
                 .frame(width: 22, height: 22)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(T3Typography.supportingStrong)
-                    .foregroundStyle(T3Colors.statusRunning)
+                if let duration {
+                    (
+                        Text("\(title) for ")
+                            + Text(duration).monospacedDigit()
+                    )
+                        .font(T3Typography.supportingStrong)
+                        .foregroundStyle(T3Colors.statusRunning)
+                } else {
+                    Text(title)
+                        .font(T3Typography.supportingStrong)
+                        .foregroundStyle(T3Colors.statusRunning)
+                }
                 if let detail {
                     Text(detail)
                         .font(T3Typography.supporting)
@@ -1244,7 +1299,16 @@ private struct FeatureThreadWorkingIndicator: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(detail.map { "\(title). \($0)." } ?? "\(title).")
+        .accessibilityLabel(
+            accessibilityDuration.map { duration in
+                detail.map { detail in "\(title) for \(duration). \(detail)." }
+                    ?? "\(title) for \(duration)."
+            }
+                ?? (detail.map { "\(title). \($0)." } ?? "\(title).")
+        )
+        .accessibilityAddTraits(
+            accessibilityDuration == nil ? [] : .updatesFrequently
+        )
     }
 }
 
